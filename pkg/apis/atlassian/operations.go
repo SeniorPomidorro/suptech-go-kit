@@ -137,6 +137,58 @@ func (s *OperationsService) ListTeams(ctx context.Context) (*TeamsListResult, er
 	return &result, nil
 }
 
+// GetTeamMembers returns the team roles of the given accounts in an operations team, through the Operations web gateway.
+func (s *OperationsService) GetTeamMembers(ctx context.Context, platformTeamID string, accountIDs []string) ([]OpsTeamMember, error) {
+	if strings.TrimSpace(platformTeamID) == "" {
+		return nil, errors.New("atlassian: platform team ID is required")
+	}
+	if len(accountIDs) == 0 {
+		return nil, errors.New("atlassian: at least one account ID is required")
+	}
+
+	path, err := s.client.opsWebPath("/teams/members")
+	if err != nil {
+		return nil, err
+	}
+
+	body := opsTeamMembersRequest{PlatformTeamID: platformTeamID, AccountIDs: accountIDs}
+	req, err := s.client.newRequest(ctx, http.MethodPost, path, nil, body)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp opsTeamMembersResponse
+	if err := s.client.transport.DoJSON(req, &resp); err != nil {
+		return nil, err
+	}
+	return resp.TeamMembers, nil
+}
+
+// SetTeamMemberRole gives a member of an operations team a team role, through the Operations web gateway.
+func (s *OperationsService) SetTeamMemberRole(ctx context.Context, platformTeamID, accountID, roleID string) error {
+	if strings.TrimSpace(platformTeamID) == "" {
+		return errors.New("atlassian: platform team ID is required")
+	}
+	if strings.TrimSpace(accountID) == "" {
+		return errors.New("atlassian: account ID is required")
+	}
+	if strings.TrimSpace(roleID) == "" {
+		return errors.New("atlassian: role ID is required")
+	}
+
+	path, err := s.client.opsWebPath("/teams/members/role/" + url.PathEscape(accountID))
+	if err != nil {
+		return err
+	}
+
+	body := opsTeamMemberRoleRequest{PlatformTeamID: platformTeamID, RoleID: roleID}
+	req, err := s.client.newRequest(ctx, http.MethodPatch, path, nil, body)
+	if err != nil {
+		return err
+	}
+	return s.client.doNoResponseBody(req)
+}
+
 // ListNotificationRules lists operations notification rules.
 func (s *OperationsService) ListNotificationRules(ctx context.Context, opts *ListNotificationRulesOptions) (*NotificationRulesResult, error) {
 	path, err := s.client.opsPath("/notification-rules")
@@ -299,6 +351,15 @@ func (s *OperationsService) GetTimeline(ctx context.Context, scheduleID string, 
 }
 
 func (c *Client) opsPath(pathSuffix string) (string, error) {
+	return c.opsPathUnder("/jsm/ops/api/", pathSuffix)
+}
+
+// opsWebPath is a path of the web gateway the Operations UI calls on the Jira site; it covers what the documented API lacks.
+func (c *Client) opsWebPath(pathSuffix string) (string, error) {
+	return c.opsPathUnder("/gateway/api/jsm/ops/web/", pathSuffix)
+}
+
+func (c *Client) opsPathUnder(prefix, pathSuffix string) (string, error) {
 	cloudID := strings.TrimSpace(c.opsCloudID)
 	if cloudID == "" {
 		cloudID = strings.TrimSpace(c.assetsCloudID)
@@ -307,7 +368,7 @@ func (c *Client) opsPath(pathSuffix string) (string, error) {
 		return "", errors.New("atlassian: operations cloud ID is required")
 	}
 
-	base := "/jsm/ops/api/" + url.PathEscape(cloudID) + "/v1"
+	base := prefix + url.PathEscape(cloudID) + "/v1"
 	if pathSuffix == "" {
 		return base, nil
 	}

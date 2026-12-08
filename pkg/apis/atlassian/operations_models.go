@@ -190,3 +190,32 @@ type ListNotificationRulesOptions struct {
 	Size   int
 	Offset int
 }
+
+// Built-in operations team roles.
+const (
+	OpsTeamRoleAdmin = "admin"
+	OpsTeamRoleUser  = "user"
+)
+
+// OpsTeamMember is an account's role in an operations team.
+type OpsTeamMember struct {
+	AccountID      string `json:"accountId"`
+	RoleID         string `json:"roleId"`
+	JSMLicense     bool   `json:"jsmLicense"`
+	CompassLicense bool   `json:"compassLicense"`
+	JiraAdmin      bool   `json:"jiraAdmin"`
+}
+
+type opsTeamMembersRequest struct {
+	PlatformTeamID string   `json:"platformTeamId"`
+	AccountIDs     []string `json:"accountIds"`
+}
+
+type opsTeamMembersResponse struct {
+	TeamMembers []OpsTeamMember `json:"teamMembers"`
+}
+
+type opsTeamMemberRoleRequest struct {
+	PlatformTeamID string `json:"platformTeamId"`
+	RoleID         string `json:"roleId"`
+}
