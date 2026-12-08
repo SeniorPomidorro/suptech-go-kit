@@ -428,3 +428,51 @@ func TestOperationsTeamMemberMethodsRequireIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationsTeamMemberMethodsCallTheSiteGateway(t *testing.T) {
+	t.Parallel()
+
+	var hits []string
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"teamMembers":[]}`))
+	}))
+	defer site.Close()
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the cloud API got %s %s, the gateway is on the site", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer cloud.Close()
+	client, err := NewClient(WithBaseURL(site.URL), WithCloudBaseURL(cloud.URL), WithOpsCloudID("cloud-1"), WithTransport(transport.New()))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if _, err := client.Operations().GetTeamMembers(context.Background(), "og-team-1", []string{"acc-1"}); err != nil {
+		t.Fatalf("GetTeamMembers failed: %v", err)
+	}
+	if err := client.Operations().SetTeamMemberRole(context.Background(), "og-team-1", "acc-1", OpsTeamRoleAdmin); err != nil {
+		t.Fatalf("SetTeamMemberRole failed: %v", err)
+	}
+	want := []string{"POST /gateway/api/jsm/ops/web/cloud-1/v1/teams/members", "PATCH /gateway/api/jsm/ops/web/cloud-1/v1/teams/members/role/acc-1"}
+	if !reflect.DeepEqual(hits, want) {
+		t.Fatalf("unexpected site requests: %v", hits)
+	}
+}
+
+func TestOperationsGetTeamMembersRefusesABlankAccountID(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"teamMembers":[]}`))
+	}))
+	defer srv.Close()
+
+	_, err := newTimelineClient(t, srv.URL).Operations().GetTeamMembers(context.Background(), "og-team-1", []string{"acc-1", " "})
+	if err == nil || calls != 0 {
+		t.Fatalf("expected an error before any request, got err=%v after %d requests", err, calls)
+	}
+}

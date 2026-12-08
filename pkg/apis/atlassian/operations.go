@@ -145,6 +145,11 @@ func (s *OperationsService) GetTeamMembers(ctx context.Context, platformTeamID s
 	if len(accountIDs) == 0 {
 		return nil, errors.New("atlassian: at least one account ID is required")
 	}
+	for _, id := range accountIDs {
+		if strings.TrimSpace(id) == "" {
+			return nil, errors.New("atlassian: account IDs must not be blank")
+		}
+	}
 
 	path, err := s.client.opsWebPath("/teams/members")
 	if err != nil {
