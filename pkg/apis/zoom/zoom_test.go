@@ -417,3 +417,107 @@ func TestMeetings_ListPastParticipants_StopsOnEchoedToken(t *testing.T) {
 		t.Fatalf("expected 2 participants (two pages then stop), got %d", len(got))
 	}
 }
+
+func TestMeetings_CreateSerializesScheduledFields(t *testing.T) {
+	t.Parallel()
+	c, env := newTestEnv(t, true)
+
+	var gotBody string
+	env.apiHandler = func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		_, _ = io.WriteString(w, `{"id":99,"join_url":"https://zoom.us/j/99"}`)
+	}
+
+	jbh := true
+	jbhTime := 0
+	waiting := false
+	m, err := c.Meetings().Create(context.Background(), "user-1", &CreateMeetingRequest{
+		Topic:     "Postmortem INC-1",
+		Type:      MeetingTypeScheduled,
+		StartTime: "2026-04-09T10:00:00Z",
+		Timezone:  "UTC",
+		Settings: &CreateMeetingSetting{
+			JoinBeforeHost: &jbh,
+			JbhTime:        &jbhTime,
+			WaitingRoom:    &waiting,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if m.JoinURL != "https://zoom.us/j/99" {
+		t.Fatalf("unexpected join_url: %q", m.JoinURL)
+	}
+	for _, want := range []string{`"start_time":"2026-04-09T10:00:00Z"`, `"timezone":"UTC"`, `"jbh_time":0`, `"join_before_host":true`, `"waiting_room":false`} {
+		if !strings.Contains(gotBody, want) {
+			t.Errorf("request body %s missing %s", gotBody, want)
+		}
+	}
+}
+
+func TestUsers_FindByEmail_Paginates(t *testing.T) {
+	t.Parallel()
+	c, env := newTestEnv(t, true)
+	env.apiHandler = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/users" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("next_page_token") == "" {
+			_, _ = io.WriteString(w, `{"next_page_token":"p2","users":[{"id":"u1","email":"other@tabby.ai"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"users":[{"id":"u2","email":"Target@Tabby.ai"}]}`)
+	}
+
+	u, err := c.Users().FindByEmail(context.Background(), "target@tabby.ai")
+	if err != nil {
+		t.Fatalf("FindByEmail: %v", err)
+	}
+	if u.ID != "u2" {
+		t.Fatalf("want u2, got %q", u.ID)
+	}
+}
+
+func TestUsers_FindByEmail_EdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty email makes no API call", func(t *testing.T) {
+		t.Parallel()
+		c, env := newTestEnv(t, true)
+		_, err := c.Users().FindByEmail(context.Background(), "   ")
+		if err == nil {
+			t.Fatal("expected error for blank email")
+		}
+		if env.apiCalls.Load() != 0 {
+			t.Fatalf("expected 0 api calls, got %d", env.apiCalls.Load())
+		}
+	})
+
+	t.Run("not found returns ErrUserNotFound", func(t *testing.T) {
+		t.Parallel()
+		c, env := newTestEnv(t, true)
+		env.apiHandler = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"users":[{"id":"u1","email":"other@tabby.ai"}]}`)
+		}
+		_, err := c.Users().FindByEmail(context.Background(), "missing@tabby.ai")
+		if !errors.Is(err, ErrUserNotFound) {
+			t.Fatalf("expected ErrUserNotFound, got %v", err)
+		}
+	})
+
+	t.Run("echoed next_page_token stops pagination", func(t *testing.T) {
+		t.Parallel()
+		c, env := newTestEnv(t, true)
+		env.apiHandler = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"next_page_token":"stuck","users":[{"id":"u1","email":"other@tabby.ai"}]}`)
+		}
+		_, err := c.Users().FindByEmail(context.Background(), "missing@tabby.ai")
+		if !errors.Is(err, ErrUserNotFound) {
+			t.Fatalf("expected ErrUserNotFound, got %v", err)
+		}
+		if got := env.apiCalls.Load(); got != 2 {
+			t.Fatalf("expected 2 api calls before bailout, got %d", got)
+		}
+	})
+}

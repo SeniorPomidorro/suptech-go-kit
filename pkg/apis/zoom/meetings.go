@@ -29,18 +29,23 @@ const (
 // Only fields we actually need are included. See docs/api-specs/ZoomMeetings.json
 // (paths."/users/{userId}/meetings".post.requestBody) for the full schema.
 type CreateMeetingRequest struct {
-	Topic    string                `json:"topic,omitempty"`
-	Type     MeetingType           `json:"type,omitempty"`
-	Agenda   string                `json:"agenda,omitempty"`
-	Password string                `json:"password,omitempty"`
-	Duration int                   `json:"duration,omitempty"`
-	Settings *CreateMeetingSetting `json:"settings,omitempty"`
+	Topic string      `json:"topic,omitempty"`
+	Type  MeetingType `json:"type,omitempty"`
+	// StartTime in Zoom format: RFC3339 UTC ("2006-01-02T15:04:05Z") or local ("2006-01-02T15:04:05") with Timezone.
+	StartTime string                `json:"start_time,omitempty"`
+	Timezone  string                `json:"timezone,omitempty"`
+	Agenda    string                `json:"agenda,omitempty"`
+	Password  string                `json:"password,omitempty"`
+	Duration  int                   `json:"duration,omitempty"`
+	Settings  *CreateMeetingSetting `json:"settings,omitempty"`
 }
 
 // CreateMeetingSetting carries the subset of settings.* fields we use.
-// Pointers for booleans so the omitempty distinction "not set" vs "explicitly false" is preserved.
+// Pointers are used for booleans and zero-meaningful ints (e.g. jbh_time=0 means "anytime")
+// so the omitempty distinction "not set" vs explicit zero/false is preserved.
 type CreateMeetingSetting struct {
 	JoinBeforeHost                  *bool  `json:"join_before_host,omitempty"`
+	JbhTime                         *int   `json:"jbh_time,omitempty"` // 0 = anytime, 5 or 10 = minutes before start
 	WaitingRoom                     *bool  `json:"waiting_room,omitempty"`
 	UsePMI                          *bool  `json:"use_pmi,omitempty"`
 	HostVideo                       *bool  `json:"host_video,omitempty"`

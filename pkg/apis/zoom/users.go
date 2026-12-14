@@ -50,3 +50,37 @@ func (s *UsersService) Get(ctx context.Context, userIDOrEmail string) (*User, er
 	}
 	return &out, nil
 }
+
+// FindByEmail finds a Zoom user by email by paging GET /users (case-insensitive email match).
+// Useful when the app has user:read:list_users:admin without user:read:user:admin.
+//
+// Endpoint: GET /users.
+// Required scope (granular): user:read:list_users:admin.
+func (s *UsersService) FindByEmail(ctx context.Context, email string) (*User, error) {
+	target := strings.TrimSpace(email)
+	if target == "" {
+		return nil, fmt.Errorf("zoom: email is required")
+	}
+
+	q := url.Values{}
+	q.Set("page_size", "300")
+	for {
+		var out struct {
+			NextPageToken string `json:"next_page_token"`
+			Users         []User `json:"users"`
+		}
+		if err := s.client.doJSON(ctx, http.MethodGet, "/users", q, nil, &out); err != nil {
+			return nil, err
+		}
+		for i := range out.Users {
+			if strings.EqualFold(strings.TrimSpace(out.Users[i].Email), target) {
+				u := out.Users[i]
+				return &u, nil
+			}
+		}
+		if out.NextPageToken == "" || out.NextPageToken == q.Get("next_page_token") {
+			return nil, fmt.Errorf("%w: %s", ErrUserNotFound, target)
+		}
+		q.Set("next_page_token", out.NextPageToken)
+	}
+}

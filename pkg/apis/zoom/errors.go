@@ -15,6 +15,9 @@ const (
 	ErrCodeMissingScope       = 4711
 )
 
+// ErrUserNotFound is returned by UsersService.FindByEmail when no user matches the email.
+var ErrUserNotFound = errors.New("zoom: user not found")
+
 // Error wraps transport.APIError with parsed Zoom error body.
 type Error struct {
 	*transport.APIError
