@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,49 +14,110 @@ type ConversationsService struct {
 	client *Client
 }
 
-// conversationListLimit is the largest page conversations.list accepts ("under 1000"); the default 100 burns the Tier 2 budget on big workspaces.
-const conversationListLimit = "999"
+const (
+	// conversationListLimit is the largest page conversations.list accepts ("under 1000"); the default 100 burns the Tier 2 budget on big workspaces.
+	conversationListLimit       = "999"
+	defaultMaxConversationPages = 100
+)
 
 // GetConversationList returns conversations and follows cursor pagination.
 func (s *ConversationsService) GetConversationList(ctx context.Context, excludeArchived bool, channelTypes []string) ([]Conversation, error) {
-	var (
-		cursor string
-		all    []Conversation
-	)
-
-	for {
-		params := url.Values{}
-		params.Set("limit", conversationListLimit)
-		if excludeArchived {
-			params.Set("exclude_archived", "true")
-		}
-		if len(channelTypes) > 0 {
-			params.Set("types", strings.Join(channelTypes, ","))
-		}
-		if cursor != "" {
-			params.Set("cursor", cursor)
-		}
-		s.client.withTeamID(params)
-
-		req, err := s.client.newGetRequest(ctx, "conversations.list", params)
-		if err != nil {
-			return nil, err
-		}
-
-		var response struct {
-			Channels         []Conversation   `json:"channels"`
-			ResponseMetadata ResponseMetadata `json:"response_metadata"`
-		}
-		if err := s.client.do(req, &response); err != nil {
-			return nil, err
-		}
-		all = append(all, response.Channels...)
-
-		cursor = strings.TrimSpace(response.ResponseMetadata.NextCursor)
-		if cursor == "" {
-			return all, nil
-		}
+	var all []Conversation
+	err := s.walkConversationPages(ctx, excludeArchived, channelTypes, func(channels []Conversation) bool {
+		all = append(all, channels...)
+		return false
+	})
+	if err != nil {
+		return nil, err
 	}
+	return all, nil
+}
+
+// FindConversationByName finds a channel by exact name via conversations.list, stopping as soon as it is found.
+func (s *ConversationsService) FindConversationByName(ctx context.Context, name string, excludeArchived bool, channelTypes []string) (*Conversation, error) {
+	target := strings.TrimSpace(name)
+	if target == "" {
+		return nil, errors.New("slack: conversation name is required")
+	}
+
+	var found *Conversation
+	err := s.walkConversationPages(ctx, excludeArchived, channelTypes, func(channels []Conversation) bool {
+		for i := range channels {
+			if channels[i].Name == target {
+				ch := channels[i]
+				found = &ch
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil {
+		return nil, err
+	}
+	if found == nil {
+		return nil, fmt.Errorf("%w: %s", ErrChannelNotFound, target)
+	}
+	return found, nil
+}
+
+func (s *ConversationsService) walkConversationPages(
+	ctx context.Context,
+	excludeArchived bool,
+	channelTypes []string,
+	visit func([]Conversation) bool,
+) error {
+	var cursor string
+	seenCursors := make(map[string]struct{})
+
+	for pages := 1; ; pages++ {
+		channels, nextCursor, err := s.listConversationsPage(ctx, cursor, excludeArchived, channelTypes)
+		if err != nil {
+			return err
+		}
+		if visit(channels) {
+			return nil
+		}
+		if nextCursor == "" {
+			return nil
+		}
+		if _, seen := seenCursors[nextCursor]; seen {
+			return fmt.Errorf("slack: conversations.list returned repeated cursor %q", nextCursor)
+		}
+		seenCursors[nextCursor] = struct{}{}
+		if pages >= defaultMaxConversationPages {
+			return fmt.Errorf("slack: conversations pagination exceeded max pages (%d)", defaultMaxConversationPages)
+		}
+		cursor = nextCursor
+	}
+}
+
+func (s *ConversationsService) listConversationsPage(ctx context.Context, cursor string, excludeArchived bool, channelTypes []string) ([]Conversation, string, error) {
+	params := url.Values{}
+	params.Set("limit", conversationListLimit)
+	if excludeArchived {
+		params.Set("exclude_archived", "true")
+	}
+	if len(channelTypes) > 0 {
+		params.Set("types", strings.Join(channelTypes, ","))
+	}
+	if cursor != "" {
+		params.Set("cursor", cursor)
+	}
+	s.client.withTeamID(params)
+
+	req, err := s.client.newGetRequest(ctx, "conversations.list", params)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var response struct {
+		Channels         []Conversation   `json:"channels"`
+		ResponseMetadata ResponseMetadata `json:"response_metadata"`
+	}
+	if err := s.client.do(req, &response); err != nil {
+		return nil, "", err
+	}
+	return response.Channels, strings.TrimSpace(response.ResponseMetadata.NextCursor), nil
 }
 
 // CreateConversation creates a Slack channel.

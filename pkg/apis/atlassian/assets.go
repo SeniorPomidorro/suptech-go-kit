@@ -40,13 +40,22 @@ func (s *AssetsService) SearchObjectsAQL(ctx context.Context, aql string, opts *
 		pageSize = defaultAssetsPageSize
 	}
 
-	startAt := opts.StartAt
-	result := &AssetsSearchResult{
-		StartAt:    opts.StartAt,
-		MaxResults: pageSize,
+	maxPages := opts.MaxPages
+	if maxPages <= 0 {
+		maxPages = defaultMaxPages
 	}
 
-	for {
+	startAt := opts.StartAt
+	if startAt < 0 {
+		startAt = 0
+	}
+	result := &AssetsSearchResult{
+		StartAt:    startAt,
+		MaxResults: pageSize,
+	}
+	seenAttrs := make(map[string]struct{})
+
+	for pages := 1; ; pages++ {
 		query := url.Values{}
 		query.Set("startAt", fmt.Sprintf("%d", startAt))
 		query.Set("maxResults", fmt.Sprintf("%d", pageSize))
@@ -73,11 +82,21 @@ func (s *AssetsService) SearchObjectsAQL(ctx context.Context, aql string, opts *
 		}
 
 		result.Values = append(result.Values, page.Values...)
+		for _, attr := range page.ObjectTypeAttributes {
+			if _, seen := seenAttrs[attr.ID]; seen {
+				continue
+			}
+			seenAttrs[attr.ID] = struct{}{}
+			result.ObjectTypeAttributes = append(result.ObjectTypeAttributes, attr)
+		}
 		result.Total = page.Total
 		result.IsLast = page.IsLast
 		startAt += len(page.Values)
-		if page.IsLast || len(page.Values) == 0 || (page.Total > 0 && startAt >= page.Total) {
+		if page.IsLast || len(page.Values) == 0 {
 			return result, nil
+		}
+		if pages >= maxPages {
+			return nil, fmt.Errorf("atlassian: assets pagination exceeded max pages (%d)", maxPages)
 		}
 	}
 }

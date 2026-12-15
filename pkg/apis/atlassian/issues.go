@@ -3,6 +3,7 @@ package atlassian
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"mime/multipart"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 )
+
+const defaultMaxPages = 1000
 
 // IssuesService provides Jira issue operations.
 type IssuesService struct {
@@ -24,6 +27,8 @@ type FindIssuesOptions struct {
 	PageSize      int
 	NextPageToken string
 	FetchAll      bool
+	// MaxPages limits pages fetched when FetchAll is true (default 1000).
+	MaxPages int
 }
 
 // CommentOption mutates comment creation payload.
@@ -59,7 +64,8 @@ func WithCommentProperty(key string, value any) CommentOption {
 
 // GetIssue returns Jira issue by key.
 func (s *IssuesService) GetIssue(ctx context.Context, ticketKey string) (*Issue, error) {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return nil, errors.New("atlassian: ticket key is required")
 	}
 
@@ -96,7 +102,8 @@ func (s *IssuesService) CreateIssue(ctx context.Context, body *CreateIssueReques
 
 // SaveStoryPoints updates Jira custom field for story points.
 func (s *IssuesService) SaveStoryPoints(ctx context.Context, ticketKey string, points float64, fieldID string) error {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return errors.New("atlassian: ticket key is required")
 	}
 	if strings.TrimSpace(fieldID) == "" {
@@ -137,10 +144,19 @@ func (s *IssuesService) FindIssues(ctx context.Context, jql string, opts *FindIs
 		fields = []string{"*all"}
 	}
 
-	nextPageToken := opts.NextPageToken
+	maxPages := opts.MaxPages
+	if maxPages <= 0 {
+		maxPages = defaultMaxPages
+	}
+
+	nextPageToken := strings.TrimSpace(opts.NextPageToken)
+	seenTokens := make(map[string]struct{})
+	if nextPageToken != "" {
+		seenTokens[nextPageToken] = struct{}{}
+	}
 	result := &SearchResult{}
 
-	for {
+	for pages := 1; ; pages++ {
 		payload := map[string]any{
 			"jql":        jql,
 			"maxResults": pageSize,
@@ -168,16 +184,26 @@ func (s *IssuesService) FindIssues(ctx context.Context, jql string, opts *FindIs
 		}
 
 		result.Issues = append(result.Issues, page.Issues...)
-		if page.IsLast || page.NextPageToken == "" || len(page.Issues) == 0 {
+		nextToken := strings.TrimSpace(page.NextPageToken)
+		if page.IsLast || nextToken == "" {
+			result.IsLast = true
 			return result, nil
 		}
-		nextPageToken = page.NextPageToken
+		if _, seen := seenTokens[nextToken]; seen {
+			return nil, fmt.Errorf("atlassian: issues search returned repeated nextPageToken %q", nextToken)
+		}
+		seenTokens[nextToken] = struct{}{}
+		if pages >= maxPages {
+			return nil, fmt.Errorf("atlassian: issues pagination exceeded max pages (%d)", maxPages)
+		}
+		nextPageToken = nextToken
 	}
 }
 
 // UpdateIssue edits a Jira issue fields and/or applies update operations.
 func (s *IssuesService) UpdateIssue(ctx context.Context, ticketKey string, body *UpdateIssueRequest, opts *UpdateIssueOptions) (*Issue, error) {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return nil, errors.New("atlassian: ticket key is required")
 	}
 	if body == nil {
@@ -224,13 +250,14 @@ func (s *IssuesService) UpdateIssue(ctx context.Context, ticketKey string, body 
 
 // GetChangelog returns the full change history of an issue, oldest first, across all pages.
 func (s *IssuesService) GetChangelog(ctx context.Context, ticketKey string) ([]ChangelogEntry, error) {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return nil, errors.New("atlassian: ticket key is required")
 	}
 
 	path := fmt.Sprintf("/rest/api/3/issue/%s/changelog", url.PathEscape(ticketKey))
 	var entries []ChangelogEntry
-	for {
+	for pages := 1; ; pages++ {
 		query := url.Values{}
 		query.Set("startAt", strconv.Itoa(len(entries)))
 		query.Set("maxResults", "100")
@@ -248,12 +275,16 @@ func (s *IssuesService) GetChangelog(ctx context.Context, ticketKey string) ([]C
 		if page.IsLast || len(page.Values) == 0 {
 			return entries, nil
 		}
+		if pages >= defaultMaxPages {
+			return nil, fmt.Errorf("atlassian: changelog pagination exceeded max pages (%d)", defaultMaxPages)
+		}
 	}
 }
 
 // GetTransitions returns workflow transitions available on the issue.
 func (s *IssuesService) GetTransitions(ctx context.Context, ticketKey string, opts *GetTransitionsOptions) (*TransitionsList, error) {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return nil, errors.New("atlassian: ticket key is required")
 	}
 
@@ -292,7 +323,8 @@ func (s *IssuesService) GetTransitions(ctx context.Context, ticketKey string, op
 
 // DoTransition performs the requested workflow transition on the issue.
 func (s *IssuesService) DoTransition(ctx context.Context, ticketKey string, body *DoTransitionRequest) error {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return errors.New("atlassian: ticket key is required")
 	}
 	if body == nil {
@@ -329,7 +361,8 @@ func (s *IssuesService) DoTransition(ctx context.Context, ticketKey string, body
 
 // ManageTags updates Jira labels via add/remove or full replace.
 func (s *IssuesService) ManageTags(ctx context.Context, ticketKey string, add, remove, replace []string) error {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return errors.New("atlassian: ticket key is required")
 	}
 
@@ -364,16 +397,33 @@ func (s *IssuesService) ManageTags(ctx context.Context, ticketKey string, add, r
 	return s.client.doNoResponseBody(req)
 }
 
-// CreateComment creates Jira comment; internal=true adds JSM internal property.
+// CreateComment creates Jira comment from markup text; internal=true adds JSM internal property.
 func (s *IssuesService) CreateComment(ctx context.Context, ticketKey, text string, internal bool, opts ...CommentOption) (*Comment, error) {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return nil, errors.New("atlassian: ticket key is required")
 	}
 	if strings.TrimSpace(text) == "" {
 		return nil, errors.New("atlassian: comment text is required")
 	}
+	return s.CreateCommentADF(ctx, ticketKey, TextToADF(text), internal, opts...)
+}
 
-	payload := map[string]any{"body": TextToADF(text)}
+// CreateCommentADF creates Jira comment using a pre-built ADF document; internal=true adds JSM internal property.
+func (s *IssuesService) CreateCommentADF(ctx context.Context, ticketKey string, body json.RawMessage, internal bool, opts ...CommentOption) (*Comment, error) {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
+		return nil, errors.New("atlassian: ticket key is required")
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, errors.New("atlassian: comment body is required")
+	}
+	if !json.Valid(trimmed) || trimmed[0] != '{' {
+		return nil, errors.New("atlassian: comment body must be a valid JSON object")
+	}
+
+	payload := map[string]any{"body": json.RawMessage(trimmed)}
 	if internal {
 		payload["properties"] = []map[string]any{{
 			"key":   "sd.public.comment",
@@ -402,7 +452,8 @@ func (s *IssuesService) CreateComment(ctx context.Context, ticketKey, text strin
 
 // AddAttachment uploads attachment to Jira issue.
 func (s *IssuesService) AddAttachment(ctx context.Context, ticketKey, filename string, content []byte) (*Attachment, error) {
-	if strings.TrimSpace(ticketKey) == "" {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
 		return nil, errors.New("atlassian: ticket key is required")
 	}
 	if strings.TrimSpace(filename) == "" {

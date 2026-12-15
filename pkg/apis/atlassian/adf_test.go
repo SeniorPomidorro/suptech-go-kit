@@ -16,7 +16,20 @@ func mustParseADF(t *testing.T, raw json.RawMessage) adfNode {
 	if doc.Type != adfTypeDoc || doc.Version != 1 {
 		t.Fatalf("unexpected doc header: type=%q version=%d", doc.Type, doc.Version)
 	}
+	assertNoEmptyTextNodes(t, doc.Content)
 	return doc
+}
+
+func assertNoEmptyTextNodes(t *testing.T, nodes []adfNode) {
+	t.Helper()
+	for _, n := range nodes {
+		if n.Type == adfTypeText && n.Text == "" {
+			t.Fatalf("schema-invalid empty text node emitted: %+v", n)
+		}
+		if len(n.Content) > 0 {
+			assertNoEmptyTextNodes(t, n.Content)
+		}
+	}
 }
 
 func hasMarkType(marks []adfMark, markType string) bool {
@@ -186,14 +199,15 @@ func TestParseInline_MultipleCodeSpans(t *testing.T) {
 
 func TestParseInline_EmptyCodeSpan(t *testing.T) {
 	t.Parallel()
-	// `` — two backticks with nothing between them.
+	// `` — two adjacent backticks stay literal (Jira ADF forbids empty text nodes).
 	nodes := parseInline("before ``after")
-	// Should produce code node with empty text.
-	if len(nodes) != 3 {
-		t.Fatalf("expected 3 nodes, got %d: %+v", len(nodes), nodes)
+	if got := collectText(nodes); got != "before ``after" {
+		t.Fatalf("want 'before ``after', got %q", got)
 	}
-	if nodes[1].Text != "" || !hasMarkType(nodes[1].Marks, adfMarkCode) {
-		t.Fatalf("node 1: want empty code, got %q marks=%v", nodes[1].Text, nodes[1].Marks)
+	for _, n := range nodes {
+		if len(n.Marks) > 0 {
+			t.Fatalf("empty backtick span produced marks: %+v", n)
+		}
 	}
 }
 
@@ -321,18 +335,15 @@ func TestParseInline_DelimitersInsideCode(t *testing.T) {
 
 func TestParseInline_PartialNesting_ClosedInWrongOrder(t *testing.T) {
 	t.Parallel()
-	// *bold _italic* end_ — when * closes, it consumes the inner _ from the stack too.
-	// The second _ has no matching opener, so it becomes a literal character.
+	// *bold _italic* end_ — when * closes, the unclosed inner _ is preserved as literal text.
+	// The trailing _ has a word character before it, so it also stays literal.
 	nodes := parseInline("*bold _italic* end_")
 	text := collectText(nodes)
-	// "bold " [strong], "italic" [strong] from the *...* group,
-	// then " end" (plain) and "_" (literal unclosed delimiter).
-	if text != "bold italic end_" {
-		t.Fatalf("text not preserved: want 'bold italic end_', got %q", text)
+	if text != "bold _italic end_" {
+		t.Fatalf("text not preserved: want 'bold _italic end_', got %q", text)
 	}
-	// Verify the first two nodes got the strong mark.
-	if !hasMarkType(nodes[0].Marks, adfMarkStrong) || !hasMarkType(nodes[1].Marks, adfMarkStrong) {
-		t.Fatalf("first two nodes should be strong: %+v, %+v", nodes[0].Marks, nodes[1].Marks)
+	if !hasMarkType(nodes[0].Marks, adfMarkStrong) || !hasMarkType(nodes[1].Marks, adfMarkStrong) || !hasMarkType(nodes[2].Marks, adfMarkStrong) {
+		t.Fatalf("bold span nodes should keep strong mark: %+v", nodes)
 	}
 }
 
@@ -560,16 +571,19 @@ func TestTextToADF_UnclosedFormattingPreservesText(t *testing.T) {
 
 func TestTextToADF_BacktickInsideFormatting(t *testing.T) {
 	t.Parallel()
-	// Inline code inside bold context — code takes precedence.
+	// Inline code inside bold context — code takes precedence and must not stack strong (Jira ADF schema).
 	input := "*bold `code` bold*"
 	doc := mustParseADF(t, TextToADF(input))
 	para := doc.Content[0]
-	// Should have 3 nodes: "bold " [strong], "code" [code, strong], " bold" [strong]
+	// Should have 3 nodes: "bold " [strong], "code" [code], " bold" [strong]
 	if len(para.Content) != 3 {
 		t.Fatalf("expected 3 inline nodes, got %d: %+v", len(para.Content), para.Content)
 	}
 	if !hasMarkType(para.Content[1].Marks, adfMarkCode) {
 		t.Fatalf("code span should have code mark: %+v", para.Content[1])
+	}
+	if hasMarkType(para.Content[1].Marks, adfMarkStrong) {
+		t.Fatalf("code span must not stack strong mark: %+v", para.Content[1])
 	}
 }
 
@@ -1039,5 +1053,237 @@ func TestADFToText_LinkMarkSplitRun(t *testing.T) {
 	want := "*Cloud*SQL (https://dd/m/1)"
 	if got != want {
 		t.Fatalf("want %q, got %q", want, got)
+	}
+}
+
+func TestParseInline_IntraWordDelimitersPreserved(t *testing.T) {
+	t.Parallel()
+
+	cases := []string{
+		"slack_channel (2299) and dry_run",
+		"a_b_c",
+		"_private_var",
+		"foo_bar_",
+		"foo_bar_ and baz_qux_",
+		"foo__bar and baz__qux",
+		"__init__",
+		"C++ and g++",
+		"prod+dev and a+b",
+		"2*3*4",
+		"2 * 3 * 4",
+		"1 + 2 + 3",
+		"*.go and *.md",
+		"_private_var and _ (x)",
+		"тест_раз и тест_два",
+		"тест_раз_",
+	}
+	for _, input := range cases {
+		nodes := parseInline(input)
+		if got := collectText(nodes); got != input {
+			t.Fatalf("input %q: text mismatch %q", input, got)
+		}
+		for _, n := range nodes {
+			if len(n.Marks) > 0 {
+				t.Fatalf("input %q produced unexpected marks %v on %q", input, n.Marks, n.Text)
+			}
+		}
+	}
+
+	// Outer underscores still wrap an identifier containing inner underscores.
+	nodes := parseInline("_foo_bar_")
+	if len(nodes) != 1 || nodes[0].Text != "foo_bar" || !hasMarkType(nodes[0].Marks, adfMarkEm) {
+		t.Fatalf("want italic 'foo_bar', got %+v", nodes)
+	}
+
+	// Closing an outer mark must preserve an unclosed inner delimiter inside an identifier.
+	checkVar := parseInline("*Check _private_var*")
+	if got := collectText(checkVar); got != "Check _private_var" {
+		t.Fatalf("unexpected text for *Check _private_var*: %q", got)
+	}
+	for _, n := range checkVar {
+		if !hasMarkType(n.Marks, adfMarkStrong) {
+			t.Fatalf("every node in *Check _private_var* must have strong mark, got %+v", checkVar)
+		}
+	}
+
+	// Intra-word or unclosed underscores must not corrupt a subsequent italic span.
+	for _, tc := range []struct {
+		input      string
+		wantPlain  string
+		wantItalic string
+	}{
+		{"foo_bar _baz_", "foo_bar ", "baz"},
+		{"_private_var and _italic_", "_private_var and ", "italic"},
+		{"тест_раз и _курсив_", "тест_раз и ", "курсив"},
+	} {
+		got := parseInline(tc.input)
+		if text := collectText(got); text != tc.wantPlain+tc.wantItalic {
+			t.Fatalf("%q: unexpected text %q", tc.input, text)
+		}
+		last := got[len(got)-1]
+		if last.Text != tc.wantItalic || !hasMarkType(last.Marks, adfMarkEm) {
+			t.Fatalf("%q: last node want italic %q, got %+v", tc.input, tc.wantItalic, got)
+		}
+		for _, n := range got[:len(got)-1] {
+			if len(n.Marks) > 0 {
+				t.Fatalf("%q: prefix node %+v must have no marks", tc.input, n)
+			}
+		}
+	}
+
+	// *a*_*b* and _c_: "a" and "b" are strong, '_' stays literal, and _c_ becomes italic.
+	mixed := parseInline("*a*_*b* and _c_")
+	if len(mixed) != 5 ||
+		mixed[0].Text != "a" || !hasMarkType(mixed[0].Marks, adfMarkStrong) ||
+		mixed[1].Text != "_" || len(mixed[1].Marks) != 0 ||
+		mixed[2].Text != "b" || !hasMarkType(mixed[2].Marks, adfMarkStrong) ||
+		mixed[3].Text != " and " || len(mixed[3].Marks) != 0 ||
+		mixed[4].Text != "c" || !hasMarkType(mixed[4].Marks, adfMarkEm) {
+		t.Fatalf("unexpected mixed nodes: %+v", mixed)
+	}
+
+	// Outer mark opened immediately before a stale inner opener must still wrap the literal delimiter.
+	nestedStale := parseInline("*_private_var and _italic_*")
+	if text := collectText(nestedStale); text != "_private_var and italic" {
+		t.Fatalf("unexpected nestedStale text: %q", text)
+	}
+	for _, n := range nestedStale {
+		if !hasMarkType(n.Marks, adfMarkStrong) {
+			t.Fatalf("every node in *_private_var and _italic_* must keep strong mark, got %+v", nestedStale)
+		}
+	}
+	if !hasMarkType(nestedStale[len(nestedStale)-1].Marks, adfMarkEm) {
+		t.Fatalf("expected trailing italic node in %+v", nestedStale)
+	}
+}
+
+func TestPlainTextToADF(t *testing.T) {
+	t.Parallel()
+
+	input := "line *not bold* and _not italic_ and +u+ and `c`\n```\n{\"ok\": true}\n```\n\nafter *plain* _x_"
+	doc := mustParseADF(t, PlainTextToADF(input))
+	if len(doc.Content) != 4 {
+		t.Fatalf("expected 4 blocks, got %d: %+v", len(doc.Content), doc.Content)
+	}
+	p0 := doc.Content[0]
+	if p0.Type != adfTypeParagraph || len(p0.Content) != 1 || p0.Content[0].Text != "line *not bold* and _not italic_ and +u+ and `c`" || len(p0.Content[0].Marks) != 0 {
+		t.Fatalf("unexpected first paragraph: %+v", p0)
+	}
+	if doc.Content[1].Type != adfTypeCodeBlock || doc.Content[1].Content[0].Text != `{"ok": true}` {
+		t.Fatalf("unexpected code block: %+v", doc.Content[1])
+	}
+	if doc.Content[2].Type != adfTypeParagraph || len(doc.Content[2].Content) != 0 {
+		t.Fatalf("expected empty paragraph, got %+v", doc.Content[2])
+	}
+	p3 := doc.Content[3]
+	if p3.Type != adfTypeParagraph || len(p3.Content) != 1 || p3.Content[0].Text != "after *plain* _x_" || len(p3.Content[0].Marks) != 0 {
+		t.Fatalf("unexpected last paragraph: %+v", p3)
+	}
+
+	noFence := mustParseADF(t, PlainTextToADF("*plain* _x_"))
+	if len(noFence.Content) != 1 || noFence.Content[0].Content[0].Text != "*plain* _x_" || len(noFence.Content[0].Content[0].Marks) != 0 {
+		t.Fatalf("unexpected no-fence plain doc: %+v", noFence)
+	}
+
+	crlfDoc := mustParseADF(t, PlainTextToADF("a\r\n```\r\ncode\r\n```\r\nb"))
+	if len(crlfDoc.Content) != 3 || crlfDoc.Content[0].Content[0].Text != "a" || crlfDoc.Content[1].Content[0].Text != "code" || crlfDoc.Content[2].Content[0].Text != "b" {
+		t.Fatalf("unexpected CRLF doc: %+v", crlfDoc)
+	}
+
+	emptyCode := mustParseADF(t, PlainTextToADF("```\n```"))
+	if len(emptyCode.Content) != 1 || emptyCode.Content[0].Type != adfTypeCodeBlock || len(emptyCode.Content[0].Content) != 0 {
+		t.Fatalf("expected empty codeBlock with no empty text node, got %+v", emptyCode.Content)
+	}
+
+	blankBeforeFence := mustParseADF(t, PlainTextToADF("before\n\n```\ncode\n```   \nnext"))
+	if len(blankBeforeFence.Content) != 4 ||
+		blankBeforeFence.Content[0].Content[0].Text != "before" ||
+		len(blankBeforeFence.Content[1].Content) != 0 ||
+		blankBeforeFence.Content[2].Type != adfTypeCodeBlock ||
+		blankBeforeFence.Content[3].Content[0].Text != "next" {
+		t.Fatalf("unexpected blankBeforeFence doc: %+v", blankBeforeFence.Content)
+	}
+
+	trailingSpacesEOF := mustParseADF(t, PlainTextToADF("```\ncode\n```   "))
+	if len(trailingSpacesEOF.Content) != 1 || trailingSpacesEOF.Content[0].Type != adfTypeCodeBlock {
+		t.Fatalf("expected single codeBlock on trailing spaces at EOF, got %+v", trailingSpacesEOF.Content)
+	}
+}
+
+func TestMentionParagraphADF(t *testing.T) {
+	t.Parallel()
+
+	doc := mustParseADF(t, MentionParagraphADF(" acc-1 ", " @Alice ", ", please approve\r\n\r\nThanks"))
+	if len(doc.Content) != 3 {
+		t.Fatalf("expected 3 paragraphs, got %d: %+v", len(doc.Content), doc.Content)
+	}
+	first := doc.Content[0].Content
+	if len(first) != 2 || first[0].Type != adfTypeMention || first[0].Attrs["id"] != "acc-1" || first[0].Attrs["text"] != "@Alice" {
+		t.Fatalf("unexpected mention node: %+v", first)
+	}
+	if first[1].Text != ", please approve" {
+		t.Fatalf("unexpected first line text: %q", first[1].Text)
+	}
+	if len(doc.Content[1].Content) != 0 {
+		t.Fatalf("expected empty middle paragraph, got %+v", doc.Content[1].Content)
+	}
+	if doc.Content[2].Content[0].Text != "Thanks" {
+		t.Fatalf("unexpected last paragraph: %+v", doc.Content[2])
+	}
+
+	if got := ADFToText(MentionParagraphADF("acc-1", "@Bob", " check")); got != "@Bob check" {
+		t.Fatalf("ADFToText mention mismatch: %q", got)
+	}
+
+	// Empty displayName with valid accountID emits "@" text on mention node.
+	emptyDisplay := mustParseADF(t, MentionParagraphADF("acc-1", "", " hi"))
+	if emptyDisplay.Content[0].Content[0].Attrs["text"] != "@" {
+		t.Fatalf("expected '@' mention text, got %+v", emptyDisplay.Content[0].Content[0])
+	}
+
+	// Empty text emits mention-only paragraph with no empty text node.
+	emptyText := mustParseADF(t, MentionParagraphADF("acc-1", "Alice", ""))
+	if len(emptyText.Content) != 1 || len(emptyText.Content[0].Content) != 1 || emptyText.Content[0].Content[0].Type != adfTypeMention {
+		t.Fatalf("unexpected empty-text mention doc: %+v", emptyText.Content)
+	}
+
+	// Inline markup and fences in text remain unparsed plain text.
+	plainText := mustParseADF(t, MentionParagraphADF("acc-1", "Alice", " *bold* _x_\n```\ncode\n```"))
+	if len(plainText.Content) != 4 ||
+		plainText.Content[0].Content[1].Text != " *bold* _x_" || len(plainText.Content[0].Content[1].Marks) != 0 ||
+		plainText.Content[1].Type != adfTypeParagraph || plainText.Content[1].Content[0].Text != "```" {
+		t.Fatalf("expected literal plain paragraphs in MentionParagraphADF, got %+v", plainText.Content)
+	}
+
+	// Leading newline: first paragraph must have only the mention node (no empty text node).
+	leadingNL := mustParseADF(t, MentionParagraphADF("acc-1", "Alice", "\nSecond line"))
+	if len(leadingNL.Content) != 2 || len(leadingNL.Content[0].Content) != 1 || leadingNL.Content[1].Content[0].Text != "Second line" {
+		t.Fatalf("unexpected leading-newline mention doc: %+v", leadingNL.Content)
+	}
+
+	// Empty accountID degrades to plain text instead of emitting an invalid mention node.
+	fallbackDoc := mustParseADF(t, MentionParagraphADF("  ", "Alice", ", please check\nLine 2"))
+	if len(fallbackDoc.Content) != 2 || len(fallbackDoc.Content[0].Content) != 1 || fallbackDoc.Content[0].Content[0].Type != adfTypeText || fallbackDoc.Content[0].Content[0].Text != "@Alice, please check" || fallbackDoc.Content[1].Content[0].Text != "Line 2" {
+		t.Fatalf("unexpected fallback doc for empty accountID: %+v", fallbackDoc.Content)
+	}
+
+	// Empty accountID + empty displayName must not prepend "@".
+	noNameFallback := mustParseADF(t, MentionParagraphADF("", "", "hello"))
+	if len(noNameFallback.Content) != 1 || noNameFallback.Content[0].Content[0].Text != "hello" {
+		t.Fatalf("unexpected no-name fallback doc: %+v", noNameFallback.Content)
+	}
+}
+
+func TestADFToText_PlaceholderAndEmptyMention(t *testing.T) {
+	t.Parallel()
+
+	placeholderADF := `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"placeholder","attrs":{"text":"Add notes here..."}}]}]}`
+	if got := ADFToText(json.RawMessage(placeholderADF)); got != "" {
+		t.Fatalf("expected empty string for placeholder-only doc, got %q", got)
+	}
+
+	emptyMentionADF := `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"mention","attrs":{"id":"acc-1"}}]}]}`
+	if got := ADFToText(json.RawMessage(emptyMentionADF)); got != "" {
+		t.Fatalf("expected empty string for mention without text, got %q", got)
 	}
 }

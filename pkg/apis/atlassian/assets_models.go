@@ -1,5 +1,7 @@
 package atlassian
 
+import "slices"
+
 // ConnectedTicket is a Jira issue that references an Assets object through an Assets field.
 type ConnectedTicket struct {
 	ID  string `json:"id"`
@@ -12,6 +14,8 @@ type AssetsSearchOptions struct {
 	PageSize          int
 	FetchAll          bool
 	IncludeAttributes bool
+	// MaxPages limits pages fetched when FetchAll is true (default 1000).
+	MaxPages int
 }
 
 // AssetsSearchResult is a paginated Assets AQL response.
@@ -123,38 +127,38 @@ type ObjectSchemaList struct {
 	Values []ObjectSchema `json:"values"`
 }
 
-// FindObjectByID returns an object by its ID.
-func (r *AssetsSearchResult) FindObjectByID(id string) *AssetObject {
+func (r *AssetsSearchResult) findObject(match func(*AssetObject) bool) *AssetObject {
+	if r == nil {
+		return nil
+	}
 	for i := range r.Values {
-		if r.Values[i].ID == id {
+		if match(&r.Values[i]) {
 			return &r.Values[i]
 		}
 	}
 	return nil
+}
+
+// FindObjectByID returns an object by its ID.
+func (r *AssetsSearchResult) FindObjectByID(id string) *AssetObject {
+	return r.findObject(func(o *AssetObject) bool { return o.ID == id })
 }
 
 // FindObjectByKey returns an object by its ObjectKey.
 func (r *AssetsSearchResult) FindObjectByKey(key string) *AssetObject {
-	for i := range r.Values {
-		if r.Values[i].ObjectKey == key {
-			return &r.Values[i]
-		}
-	}
-	return nil
+	return r.findObject(func(o *AssetObject) bool { return o.ObjectKey == key })
 }
 
 // FindObjectByLabel returns an object by its Label.
 func (r *AssetsSearchResult) FindObjectByLabel(label string) *AssetObject {
-	for i := range r.Values {
-		if r.Values[i].Label == label {
-			return &r.Values[i]
-		}
-	}
-	return nil
+	return r.findObject(func(o *AssetObject) bool { return o.Label == label })
 }
 
 // GetAttributeByID returns an attribute by its ObjectTypeAttributeID.
 func (o *AssetObject) GetAttributeByID(attributeID string) *AssetObjectAttr {
+	if o == nil {
+		return nil
+	}
 	for i := range o.Attributes {
 		if o.Attributes[i].ObjectTypeAttributeID == attributeID {
 			return &o.Attributes[i]
@@ -194,6 +198,42 @@ func (o *AssetObject) GetAttributeDisplayValue(attributeID string) string {
 	return values[0].DisplayValue
 }
 
+// GetAttributeStringValues returns all non-empty Value strings of an attribute.
+func (o *AssetObject) GetAttributeStringValues(attributeID string) []string {
+	values := o.GetAttributeValues(attributeID)
+	var out []string
+	for _, v := range values {
+		if v.Value != "" {
+			out = append(out, v.Value)
+		}
+	}
+	return out
+}
+
+// GetAttributeReferencedIDs returns all non-empty ReferencedObject.ID strings of an attribute.
+func (o *AssetObject) GetAttributeReferencedIDs(attributeID string) []string {
+	values := o.GetAttributeValues(attributeID)
+	var out []string
+	for _, v := range values {
+		if v.ReferencedObject != nil && v.ReferencedObject.ID != "" {
+			out = append(out, v.ReferencedObject.ID)
+		}
+	}
+	return out
+}
+
+// GetAttributeActiveUsers returns all non-deleted users stored in an attribute.
+func (o *AssetObject) GetAttributeActiveUsers(attributeID string) []AssetAttributeUser {
+	values := o.GetAttributeValues(attributeID)
+	var out []AssetAttributeUser
+	for _, v := range values {
+		if v.User != nil && !v.User.IsDeleted {
+			out = append(out, *v.User)
+		}
+	}
+	return out
+}
+
 // CreateAssetObjectRequest represents the payload for creating an asset object.
 type CreateAssetObjectRequest struct {
 	ObjectTypeID string                        `json:"objectTypeId"`
@@ -231,23 +271,47 @@ type AssetAttributeInput struct {
 
 // NewCreateAssetObjectRequest builds a CreateAssetObjectRequest from simplified input.
 func NewCreateAssetObjectRequest(input AssetObjectInput) *CreateAssetObjectRequest {
-	req := &CreateAssetObjectRequest{
+	return &CreateAssetObjectRequest{
 		ObjectTypeID: input.ObjectTypeID,
-		Attributes:   make([]CreateAssetObjectAttribute, 0, len(input.Attributes)),
+		Attributes:   buildCreateAssetObjectAttributes(input.Attributes),
 	}
+}
 
-	for _, attr := range input.Attributes {
+// AssetAttributesFromMap converts an attribute-ID-to-values map into a deterministically
+// sorted slice of AssetAttributeInput.
+func AssetAttributesFromMap(attrs map[string][]string) []AssetAttributeInput {
+	if len(attrs) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(attrs))
+	for k := range attrs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	out := make([]AssetAttributeInput, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, AssetAttributeInput{
+			ObjectTypeAttributeID: k,
+			Values:                slices.Clone(attrs[k]),
+		})
+	}
+	return out
+}
+
+func buildCreateAssetObjectAttributes(attrs []AssetAttributeInput) []CreateAssetObjectAttribute {
+	out := make([]CreateAssetObjectAttribute, 0, len(attrs))
+	for _, attr := range attrs {
 		values := make([]CreateAssetAttributeValue, 0, len(attr.Values))
 		for _, v := range attr.Values {
 			values = append(values, CreateAssetAttributeValue{Value: v})
 		}
-		req.Attributes = append(req.Attributes, CreateAssetObjectAttribute{
+		out = append(out, CreateAssetObjectAttribute{
 			ObjectTypeAttributeID: attr.ObjectTypeAttributeID,
 			ObjectAttributeValues: values,
 		})
 	}
-
-	return req
+	return out
 }
 
 // ObjectTypeAttribute represents an attribute definition for an object type.
@@ -292,21 +356,8 @@ type ReferenceType struct {
 
 // NewUpdateAssetObjectRequest builds an UpdateAssetObjectRequest from simplified input.
 func NewUpdateAssetObjectRequest(input AssetObjectInput) *UpdateAssetObjectRequest {
-	req := &UpdateAssetObjectRequest{
+	return &UpdateAssetObjectRequest{
 		ObjectTypeID: input.ObjectTypeID,
-		Attributes:   make([]CreateAssetObjectAttribute, 0, len(input.Attributes)),
+		Attributes:   buildCreateAssetObjectAttributes(input.Attributes),
 	}
-
-	for _, attr := range input.Attributes {
-		values := make([]CreateAssetAttributeValue, 0, len(attr.Values))
-		for _, v := range attr.Values {
-			values = append(values, CreateAssetAttributeValue{Value: v})
-		}
-		req.Attributes = append(req.Attributes, CreateAssetObjectAttribute{
-			ObjectTypeAttributeID: attr.ObjectTypeAttributeID,
-			ObjectAttributeValues: values,
-		})
-	}
-
-	return req
 }

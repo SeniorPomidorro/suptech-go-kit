@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
@@ -192,6 +193,13 @@ func TestAssetsSearchResultFindMethods(t *testing.T) {
 		notFound := result.FindObjectByLabel("NonExistent")
 		if notFound != nil {
 			t.Error("expected nil for non-existent label")
+		}
+	})
+
+	t.Run("NilReceiver", func(t *testing.T) {
+		var nilRes *AssetsSearchResult
+		if nilRes.FindObjectByID("1") != nil || nilRes.FindObjectByKey("KEY-1") != nil || nilRes.FindObjectByLabel("Server 1") != nil {
+			t.Fatal("expected nil results for nil AssetsSearchResult receiver")
 		}
 	})
 
@@ -822,4 +830,324 @@ func TestGetConnectedTickets(t *testing.T) {
 	if len(tickets) != 1 || tickets[0].Key != "TD-225882" || tickets[0].ID != "971900" {
 		t.Fatalf("unexpected tickets: %+v", tickets)
 	}
+}
+
+func TestAssetObjectMultiValueHelpers(t *testing.T) {
+	t.Parallel()
+
+	obj := &AssetObject{
+		Attributes: []AssetObjectAttr{
+			{
+				ObjectTypeAttributeID: "10",
+				ObjectAttributeValues: []AssetAttributeValue{
+					{Value: "prod"},
+					{Value: ""},
+					{Value: "dev"},
+				},
+			},
+			{
+				ObjectTypeAttributeID: "20",
+				ObjectAttributeValues: []AssetAttributeValue{
+					{ReferencedObject: &AssetReferencedObject{ID: "101"}},
+					{ReferencedObject: nil},
+					{ReferencedObject: &AssetReferencedObject{ID: ""}},
+					{ReferencedObject: &AssetReferencedObject{ID: "102"}},
+				},
+			},
+			{
+				ObjectTypeAttributeID: "30",
+				ObjectAttributeValues: []AssetAttributeValue{
+					{User: &AssetAttributeUser{Key: "u-active", EmailAddress: "a@tabby.ai"}},
+					{User: &AssetAttributeUser{Key: "u-deleted", IsDeleted: true}},
+					{User: nil},
+				},
+			},
+		},
+	}
+
+	gotStrings := obj.GetAttributeStringValues("10")
+	if len(gotStrings) != 2 || gotStrings[0] != "prod" || gotStrings[1] != "dev" {
+		t.Fatalf("unexpected string values: %v", gotStrings)
+	}
+	if got := obj.GetAttributeStringValues("999"); got != nil {
+		t.Fatalf("expected nil for missing attr, got %v", got)
+	}
+
+	gotRefs := obj.GetAttributeReferencedIDs("20")
+	if len(gotRefs) != 2 || gotRefs[0] != "101" || gotRefs[1] != "102" {
+		t.Fatalf("unexpected referenced IDs: %v", gotRefs)
+	}
+	if got := obj.GetAttributeReferencedIDs("999"); got != nil {
+		t.Fatalf("expected nil for missing refs, got %v", got)
+	}
+
+	gotUsers := obj.GetAttributeActiveUsers("30")
+	if len(gotUsers) != 1 || gotUsers[0].Key != "u-active" {
+		t.Fatalf("unexpected active users: %+v", gotUsers)
+	}
+	if got := obj.GetAttributeActiveUsers("999"); got != nil {
+		t.Fatalf("expected nil for missing users, got %+v", got)
+	}
+
+	var nilObj *AssetObject
+	if nilObj.GetAttributeByID("10") != nil ||
+		nilObj.GetAttributeValues("10") != nil ||
+		nilObj.GetAttributeValue("10") != "" ||
+		nilObj.GetAttributeDisplayValue("10") != "" ||
+		nilObj.GetAttributeStringValues("10") != nil ||
+		nilObj.GetAttributeReferencedIDs("20") != nil ||
+		nilObj.GetAttributeActiveUsers("30") != nil {
+		t.Fatal("expected nil/empty results for nil AssetObject receiver")
+	}
+}
+
+func TestAssetAttributesFromMap(t *testing.T) {
+	t.Parallel()
+
+	if got := AssetAttributesFromMap(nil); got != nil {
+		t.Fatalf("expected nil for nil map, got %+v", got)
+	}
+	if got := AssetAttributesFromMap(map[string][]string{}); got != nil {
+		t.Fatalf("expected nil for empty map, got %+v", got)
+	}
+
+	input := map[string][]string{
+		"2296": {"prod", "dev"},
+		"1998": {"monitoring-test"},
+		"2127": {"15650"},
+	}
+	attrs := AssetAttributesFromMap(input)
+	if len(attrs) != 3 {
+		t.Fatalf("expected 3 attributes, got %d", len(attrs))
+	}
+	if attrs[0].ObjectTypeAttributeID != "1998" || attrs[1].ObjectTypeAttributeID != "2127" || attrs[2].ObjectTypeAttributeID != "2296" {
+		t.Fatalf("expected sorted attribute IDs, got %+v", attrs)
+	}
+	if len(attrs[2].Values) != 2 || attrs[2].Values[0] != "prod" || attrs[2].Values[1] != "dev" {
+		t.Fatalf("unexpected values for 2296: %+v", attrs[2])
+	}
+
+	// Mutating the caller's slice must not mutate the built attribute input.
+	input["2296"][0] = "mutated"
+	if attrs[2].Values[0] != "prod" {
+		t.Fatalf("expected cloned slice, got %+v", attrs[2].Values)
+	}
+
+	// Nil/empty slice in map must marshal to "objectAttributeValues":[] (clears attribute in Jira Assets).
+	clearReq := NewUpdateAssetObjectRequest(AssetObjectInput{
+		ObjectTypeID: "132",
+		Attributes:   AssetAttributesFromMap(map[string][]string{"2296": nil}),
+	})
+	raw, err := json.Marshal(clearReq)
+	if err != nil {
+		t.Fatalf("marshal clearReq: %v", err)
+	}
+	if !strings.Contains(string(raw), `"objectAttributeValues":[]`) {
+		t.Fatalf("expected empty JSON array for cleared attribute, got %s", string(raw))
+	}
+}
+
+func TestSearchObjectsAQLMaxPagesBoundary(t *testing.T) {
+	t.Parallel()
+
+	for _, maxPages := range []int{2, -1} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"startAt":0,"maxResults":1,"total":2,"isLast":false,"values":[{"id":"1"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"startAt":1,"maxResults":1,"total":2,"isLast":true,"values":[{"id":"2"}]}`))
+		}))
+
+		client, err := NewClient(
+			WithBaseURL(srv.URL),
+			WithCloudBaseURL(srv.URL),
+			WithAssetsCloudID("cloud-7"),
+			WithAssetsWorkspaceID("ws-7"),
+			WithTransport(transport.New()),
+		)
+		if err != nil {
+			srv.Close()
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Assets().SearchObjectsAQL(context.Background(), "objectTypeId = 132", &AssetsSearchOptions{
+			PageSize: 1,
+			FetchAll: true,
+			MaxPages: maxPages,
+		})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("MaxPages=%d expected success, got: %v", maxPages, err)
+		}
+		if len(res.Values) != 2 || requests.Load() != 2 {
+			t.Fatalf("MaxPages=%d unexpected result: values=%d requests=%d", maxPages, len(res.Values), requests.Load())
+		}
+	}
+}
+
+func TestSearchObjectsAQLMaxPagesExceeded(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"startAt":0,"maxResults":1,"total":10,"isLast":false,"values":[{"id":"1"}]}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(
+		WithBaseURL(srv.URL),
+		WithCloudBaseURL(srv.URL),
+		WithAssetsCloudID("cloud-7"),
+		WithAssetsWorkspaceID("ws-7"),
+		WithTransport(transport.New()),
+	)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	_, err = client.Assets().SearchObjectsAQL(context.Background(), "objectTypeId = 132", &AssetsSearchOptions{
+		PageSize: 1,
+		FetchAll: true,
+		MaxPages: 2,
+	})
+	if err == nil || !strings.Contains(err.Error(), "max pages (2)") {
+		t.Fatalf("expected max pages error, got: %v", err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("expected 2 requests before stopping, got %d", got)
+	}
+}
+
+func TestSearchObjectsAQLEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ignores_capped_total_until_is_last", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				_, _ = w.Write([]byte(`{"startAt":0,"maxResults":1,"total":2,"isLast":false,"values":[{"id":"1"}],"objectTypeAttributes":[{"id":"10","name":"Name"},{"id":"20","name":"Owner"}]}`))
+			case 2:
+				// startAt reaches 2 == total (simulating Jira's 1000 cap) while isLast is still false.
+				_, _ = w.Write([]byte(`{"startAt":1,"maxResults":1,"total":2,"isLast":false,"values":[{"id":"2"}],"objectTypeAttributes":[{"id":"20","name":"Owner"},{"id":"30","name":"Env"}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"startAt":2,"maxResults":1,"total":2,"isLast":true,"values":[{"id":"3"}]}`))
+			}
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(
+			WithBaseURL(srv.URL),
+			WithCloudBaseURL(srv.URL),
+			WithAssetsCloudID("cloud-7"),
+			WithAssetsWorkspaceID("ws-7"),
+			WithTransport(transport.New()),
+		)
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Assets().SearchObjectsAQL(context.Background(), "objectTypeId = 132", &AssetsSearchOptions{
+			PageSize:          1,
+			FetchAll:          true,
+			IncludeAttributes: true,
+		})
+		if err != nil {
+			t.Fatalf("SearchObjectsAQL failed: %v", err)
+		}
+		if len(res.Values) != 3 || !res.IsLast || requests.Load() != 3 {
+			t.Fatalf("unexpected result: values=%d isLast=%v requests=%d", len(res.Values), res.IsLast, requests.Load())
+		}
+		if len(res.ObjectTypeAttributes) != 3 ||
+			res.ObjectTypeAttributes[0].ID != "10" ||
+			res.ObjectTypeAttributes[1].ID != "20" ||
+			res.ObjectTypeAttributes[2].ID != "30" {
+			t.Fatalf("expected deduplicated ObjectTypeAttributes, got %+v", res.ObjectTypeAttributes)
+		}
+	})
+
+	t.Run("clamps_negative_start_at_and_stops_on_empty_page", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			if n == 1 && r.URL.Query().Get("startAt") != "0" {
+				t.Errorf("expected clamped startAt=0, got %q", r.URL.Query().Get("startAt"))
+				http.Error(w, "bad startAt", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"startAt":0,"maxResults":1,"isLast":false,"values":[{"id":"1"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"startAt":1,"maxResults":1,"isLast":false,"values":[]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(
+			WithBaseURL(srv.URL),
+			WithCloudBaseURL(srv.URL),
+			WithAssetsCloudID("cloud-7"),
+			WithAssetsWorkspaceID("ws-7"),
+			WithTransport(transport.New()),
+		)
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Assets().SearchObjectsAQL(context.Background(), "objectTypeId = 132", &AssetsSearchOptions{
+			StartAt:  -5,
+			PageSize: 1,
+			FetchAll: true,
+			MaxPages: 2,
+		})
+		if err != nil {
+			t.Fatalf("SearchObjectsAQL failed: %v", err)
+		}
+		if res.StartAt != 0 || len(res.Values) != 1 || requests.Load() != 2 {
+			t.Fatalf("unexpected result: startAt=%d values=%d requests=%d", res.StartAt, len(res.Values), requests.Load())
+		}
+	})
+
+	t.Run("fetch_all_false_ignores_max_pages", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"startAt":0,"maxResults":1,"isLast":false,"values":[{"id":"1"}]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(
+			WithBaseURL(srv.URL),
+			WithCloudBaseURL(srv.URL),
+			WithAssetsCloudID("cloud-7"),
+			WithAssetsWorkspaceID("ws-7"),
+			WithTransport(transport.New()),
+		)
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Assets().SearchObjectsAQL(context.Background(), "objectTypeId = 132", &AssetsSearchOptions{
+			PageSize: 1,
+			FetchAll: false,
+			MaxPages: 1,
+		})
+		if err != nil || len(res.Values) != 1 {
+			t.Fatalf("expected FetchAll=false to ignore MaxPages=1, got res=%+v err=%v", res, err)
+		}
+	})
 }

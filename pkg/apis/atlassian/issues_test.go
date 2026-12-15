@@ -3,8 +3,12 @@ package atlassian
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
@@ -13,11 +17,13 @@ import (
 func TestFindIssuesFetchAll(t *testing.T) {
 	t.Parallel()
 
-	requestCount := 0
+	var requestCount atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
+		requestCount.Add(1)
 		if r.URL.Path != "/rest/api/3/search/jql" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
 		}
 
 		var payload struct {
@@ -26,13 +32,19 @@ func TestFindIssuesFetchAll(t *testing.T) {
 			Fields        []string `json:"fields"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode request: %v", err)
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 		if payload.MaxResults != 2 {
-			t.Fatalf("unexpected maxResults: %d", payload.MaxResults)
+			t.Errorf("unexpected maxResults: %d", payload.MaxResults)
+			http.Error(w, "bad maxResults", http.StatusBadRequest)
+			return
 		}
 		if len(payload.Fields) != 1 || payload.Fields[0] != "*all" {
-			t.Fatalf("unexpected fields: %v", payload.Fields)
+			t.Errorf("unexpected fields: %v", payload.Fields)
+			http.Error(w, "bad fields", http.StatusBadRequest)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -41,7 +53,9 @@ func TestFindIssuesFetchAll(t *testing.T) {
 			return
 		}
 		if payload.NextPageToken != "page2token" {
-			t.Fatalf("unexpected nextPageToken: %q", payload.NextPageToken)
+			t.Errorf("unexpected nextPageToken: %q", payload.NextPageToken)
+			http.Error(w, "bad token", http.StatusBadRequest)
+			return
 		}
 		_, _ = w.Write([]byte(`{"isLast":true,"issues":[{"id":"3","key":"ABC-3"}]}`))
 	}))
@@ -63,8 +77,11 @@ func TestFindIssuesFetchAll(t *testing.T) {
 	if len(result.Issues) != 3 {
 		t.Fatalf("expected 3 issues, got %d", len(result.Issues))
 	}
-	if requestCount != 2 {
-		t.Fatalf("expected 2 paginated requests, got %d", requestCount)
+	if !result.IsLast {
+		t.Fatal("expected result.IsLast to be true")
+	}
+	if got := requestCount.Load(); got != 2 {
+		t.Fatalf("expected 2 paginated requests, got %d", got)
 	}
 }
 
@@ -74,18 +91,26 @@ func TestManageTagsReplace(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 		fields, ok := payload["fields"].(map[string]any)
 		if !ok {
-			t.Fatalf("fields block is required")
+			t.Error("fields block is required")
+			http.Error(w, "missing fields", http.StatusBadRequest)
+			return
 		}
 		labels, ok := fields["labels"].([]any)
 		if !ok {
-			t.Fatalf("labels block is required")
+			t.Error("labels block is required")
+			http.Error(w, "missing labels", http.StatusBadRequest)
+			return
 		}
 		if len(labels) != 2 {
-			t.Fatalf("unexpected labels len: %d", len(labels))
+			t.Errorf("unexpected labels len: %d", len(labels))
+			http.Error(w, "bad labels", http.StatusBadRequest)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -107,29 +132,43 @@ func TestCreateIssue(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/rest/api/3/issue" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
 		}
 		if r.Method != http.MethodPost {
-			t.Fatalf("unexpected method: %s", r.Method)
+			t.Errorf("unexpected method: %s", r.Method)
+			http.Error(w, "bad method", http.StatusBadRequest)
+			return
 		}
 
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 		fields, ok := payload["fields"].(map[string]any)
 		if !ok {
-			t.Fatalf("fields block missing")
+			t.Error("fields block missing")
+			http.Error(w, "missing fields", http.StatusBadRequest)
+			return
 		}
 		if fields["summary"] != "New task" {
-			t.Fatalf("unexpected summary: %v", fields["summary"])
+			t.Errorf("unexpected summary: %v", fields["summary"])
+			http.Error(w, "bad summary", http.StatusBadRequest)
+			return
 		}
 		project, ok := fields["project"].(map[string]any)
 		if !ok {
-			t.Fatalf("project block missing")
+			t.Error("project block missing")
+			http.Error(w, "missing project", http.StatusBadRequest)
+			return
 		}
 		if project["key"] != "PROJ" {
-			t.Fatalf("unexpected project key: %v", project["key"])
+			t.Errorf("unexpected project key: %v", project["key"])
+			http.Error(w, "bad project", http.StatusBadRequest)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -171,7 +210,9 @@ func TestCreateIssueWithADF(t *testing.T) {
 			} `json:"fields"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 
 		var doc struct {
@@ -179,10 +220,14 @@ func TestCreateIssueWithADF(t *testing.T) {
 			Version int    `json:"version"`
 		}
 		if err := json.Unmarshal(payload.Fields.Description, &doc); err != nil {
-			t.Fatalf("unmarshal ADF: %v", err)
+			t.Errorf("unmarshal ADF: %v", err)
+			http.Error(w, "bad adf", http.StatusBadRequest)
+			return
 		}
 		if doc.Type != "doc" || doc.Version != 1 {
-			t.Fatalf("expected ADF doc, got type=%q version=%d", doc.Type, doc.Version)
+			t.Errorf("expected ADF doc, got type=%q version=%d", doc.Type, doc.Version)
+			http.Error(w, "bad adf header", http.StatusBadRequest)
+			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -230,22 +275,32 @@ func TestUpdateIssueFields(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/rest/api/3/issue/PROJ-1" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
 		}
 		if r.Method != http.MethodPut {
-			t.Fatalf("unexpected method: %s", r.Method)
+			t.Errorf("unexpected method: %s", r.Method)
+			http.Error(w, "bad method", http.StatusBadRequest)
+			return
 		}
 
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 		fields, ok := payload["fields"].(map[string]any)
 		if !ok {
-			t.Fatalf("fields block missing")
+			t.Error("fields block missing")
+			http.Error(w, "missing fields", http.StatusBadRequest)
+			return
 		}
 		if fields["summary"] != "Updated title" {
-			t.Fatalf("unexpected summary: %v", fields["summary"])
+			t.Errorf("unexpected summary: %v", fields["summary"])
+			http.Error(w, "bad summary", http.StatusBadRequest)
+			return
 		}
 
 		w.WriteHeader(http.StatusNoContent)
@@ -272,10 +327,14 @@ func TestUpdateIssueWithReturnIssue(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("returnIssue") != "true" {
-			t.Fatalf("expected returnIssue=true, got %q", r.URL.Query().Get("returnIssue"))
+			t.Errorf("expected returnIssue=true, got %q", r.URL.Query().Get("returnIssue"))
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
 		}
 		if r.URL.Query().Get("notifyUsers") != "false" {
-			t.Fatalf("expected notifyUsers=false, got %q", r.URL.Query().Get("notifyUsers"))
+			t.Errorf("expected notifyUsers=false, got %q", r.URL.Query().Get("notifyUsers"))
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"10001","key":"PROJ-1","fields":{"summary":"Updated"}}`))
@@ -315,7 +374,9 @@ func TestUpdateIssueWithADF(t *testing.T) {
 			} `json:"fields"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 
 		var doc struct {
@@ -330,19 +391,29 @@ func TestUpdateIssueWithADF(t *testing.T) {
 			} `json:"content"`
 		}
 		if err := json.Unmarshal(payload.Fields.Description, &doc); err != nil {
-			t.Fatalf("unmarshal ADF: %v", err)
+			t.Errorf("unmarshal ADF: %v", err)
+			http.Error(w, "bad adf", http.StatusBadRequest)
+			return
 		}
 		if doc.Type != "doc" || doc.Version != 1 {
-			t.Fatalf("unexpected ADF doc: type=%q version=%d", doc.Type, doc.Version)
+			t.Errorf("unexpected ADF doc: type=%q version=%d", doc.Type, doc.Version)
+			http.Error(w, "bad adf header", http.StatusBadRequest)
+			return
 		}
 		if len(doc.Content) != 2 {
-			t.Fatalf("expected 2 paragraphs, got %d", len(doc.Content))
+			t.Errorf("expected 2 paragraphs, got %d", len(doc.Content))
+			http.Error(w, "bad paragraphs", http.StatusBadRequest)
+			return
 		}
 		if doc.Content[0].Content[0].Text != "First paragraph" {
-			t.Fatalf("unexpected first paragraph: %q", doc.Content[0].Content[0].Text)
+			t.Errorf("unexpected first paragraph: %q", doc.Content[0].Content[0].Text)
+			http.Error(w, "bad p0", http.StatusBadRequest)
+			return
 		}
 		if doc.Content[1].Content[0].Text != "Second paragraph" {
-			t.Fatalf("unexpected second paragraph: %q", doc.Content[1].Content[0].Text)
+			t.Errorf("unexpected second paragraph: %q", doc.Content[1].Content[0].Text)
+			http.Error(w, "bad p1", http.StatusBadRequest)
+			return
 		}
 
 		w.WriteHeader(http.StatusNoContent)
@@ -370,18 +441,26 @@ func TestUpdateIssueUpdateOperations(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 		update, ok := payload["update"].(map[string]any)
 		if !ok {
-			t.Fatalf("update block missing")
+			t.Error("update block missing")
+			http.Error(w, "missing update", http.StatusBadRequest)
+			return
 		}
 		labels, ok := update["labels"].([]any)
 		if !ok {
-			t.Fatalf("labels ops missing")
+			t.Error("labels ops missing")
+			http.Error(w, "missing labels", http.StatusBadRequest)
+			return
 		}
 		if len(labels) != 1 {
-			t.Fatalf("expected 1 label op, got %d", len(labels))
+			t.Errorf("expected 1 label op, got %d", len(labels))
+			http.Error(w, "bad labels", http.StatusBadRequest)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -423,13 +502,19 @@ func TestGetTransitions(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			t.Fatalf("unexpected method: %s", r.Method)
+			t.Errorf("unexpected method: %s", r.Method)
+			http.Error(w, "bad method", http.StatusBadRequest)
+			return
 		}
 		if r.URL.Path != "/rest/api/3/issue/ABC-1/transitions" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
 		}
 		if got := r.URL.Query().Get("includeUnavailableTransitions"); got != "true" {
-			t.Fatalf("unexpected includeUnavailableTransitions: %q", got)
+			t.Errorf("unexpected includeUnavailableTransitions: %q", got)
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"transitions":[{"id":"11","name":"Reopen","to":{"id":"5","name":"Reopened"},"isAvailable":true}]}`))
@@ -521,7 +606,9 @@ func TestGetTransitionsExpandsFields(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("expand"); got != "transitions.fields" {
-			t.Fatalf("unexpected expand: %q", got)
+			t.Errorf("unexpected expand: %q", got)
+			http.Error(w, "bad expand", http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(respBody))
@@ -591,24 +678,36 @@ func TestDoTransition(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			t.Fatalf("unexpected method: %s", r.Method)
+			t.Errorf("unexpected method: %s", r.Method)
+			http.Error(w, "bad method", http.StatusBadRequest)
+			return
 		}
 		if r.URL.Path != "/rest/api/3/issue/ABC-1/transitions" {
-			t.Fatalf("unexpected path: %s", r.URL.Path)
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
 		}
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
 		}
 		transition, ok := payload["transition"].(map[string]any)
 		if !ok {
-			t.Fatalf("transition block is required")
+			t.Error("transition block is required")
+			http.Error(w, "missing transition", http.StatusBadRequest)
+			return
 		}
 		if id, _ := transition["id"].(string); id != "31" {
-			t.Fatalf("unexpected transition id: %q", id)
+			t.Errorf("unexpected transition id: %q", id)
+			http.Error(w, "bad transition id", http.StatusBadRequest)
+			return
 		}
 		if _, ok := payload["fields"].(map[string]any); !ok {
-			t.Fatalf("fields block is required")
+			t.Error("fields block is required")
+			http.Error(w, "missing fields", http.StatusBadRequest)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -656,7 +755,9 @@ func TestGetChangelogFetchesAllPages(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/rest/api/3/issue/INC-1/changelog" {
-			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("startAt") {
@@ -665,7 +766,8 @@ func TestGetChangelogFetchesAllPages(t *testing.T) {
 		case "1":
 			_, _ = w.Write([]byte(`{"values":[{"id":"2","created":"2026-10-15T14:25:00.000+0400","items":[{"field":"status","fromString":"Active","toString":"Stable"}]}],"isLast":true}`))
 		default:
-			t.Fatalf("unexpected startAt: %q", r.URL.Query().Get("startAt"))
+			t.Errorf("unexpected startAt: %q", r.URL.Query().Get("startAt"))
+			http.Error(w, "bad startAt", http.StatusBadRequest)
 		}
 	}))
 	defer srv.Close()
@@ -682,4 +784,433 @@ func TestGetChangelogFetchesAllPages(t *testing.T) {
 	if len(entries) != 2 || entries[1].Items[0].ToString != "Stable" || entries[0].Created != "2026-10-15T14:16:41.000+0400" {
 		t.Fatalf("unexpected entries: %+v", entries)
 	}
+}
+
+func TestGetChangelogMaxPagesExceeded(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"values":[{"id":"1","created":"2026-10-15T14:16:41.000+0400"}],"isLast":false}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	_, err = client.Issues().GetChangelog(context.Background(), "INC-1")
+	if err == nil || !strings.Contains(err.Error(), "max pages") {
+		t.Fatalf("expected max pages error, got: %v", err)
+	}
+	if got := requests.Load(); got != defaultMaxPages {
+		t.Fatalf("expected %d requests, got %d", defaultMaxPages, got)
+	}
+}
+
+func TestCreateCommentADF(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu          sync.Mutex
+		gotPayloads []map[string]any
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/TD-1/comment" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		gotPayloads = append(gotPayloads, payload)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"100"}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if _, err := client.Issues().CreateCommentADF(context.Background(), "", PlainTextToADF("hi"), false); err == nil {
+		t.Fatal("expected error for empty ticket key")
+	}
+	for _, badBody := range []json.RawMessage{
+		nil,
+		json.RawMessage("   "),
+		json.RawMessage("null"),
+		json.RawMessage(`"str"`),
+		json.RawMessage("[]"),
+		json.RawMessage("{}{}"),
+		json.RawMessage("{bad"),
+	} {
+		if _, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", badBody, false); err == nil {
+			t.Fatalf("expected error for invalid body %q", string(badBody))
+		}
+	}
+
+	c1, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", MentionParagraphADF("acc-1", "Alice", " please check"), false, nil, WithCommentVisibility("role", "Administrators"))
+	if err != nil {
+		t.Fatalf("CreateCommentADF mention: %v", err)
+	}
+	if c1.ID != "100" {
+		t.Fatalf("expected comment ID 100, got %q", c1.ID)
+	}
+
+	c2, err := client.Issues().CreateCommentADF(context.Background(), " TD-1 ", PlainTextToADF("slack_channel dry_run"), true)
+	if err != nil {
+		t.Fatalf("CreateCommentADF plain internal: %v", err)
+	}
+	if c2.ID != "100" {
+		t.Fatalf("expected comment ID 100, got %q", c2.ID)
+	}
+
+	// Leading Unicode space trimmed before JSON validation must also marshal cleanly.
+	if _, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", json.RawMessage("\u00a0{\"type\":\"doc\",\"version\":1,\"content\":[]}"), false); err != nil {
+		t.Fatalf("CreateCommentADF unicode whitespace: %v", err)
+	}
+
+	mu.Lock()
+	payloads := append([]map[string]any(nil), gotPayloads...)
+	mu.Unlock()
+
+	if len(payloads) != 3 {
+		t.Fatalf("expected 3 requests, got %d", len(payloads))
+	}
+	rawBody0, _ := json.Marshal(payloads[0]["body"])
+	if got := ADFToText(rawBody0); got != "@Alice please check" {
+		t.Fatalf("unexpected mention comment text: %q", got)
+	}
+	if _, hasProps := payloads[0]["properties"]; hasProps {
+		t.Fatalf("expected no properties on public comment, got %+v", payloads[0]["properties"])
+	}
+	vis, _ := payloads[0]["visibility"].(map[string]any)
+	if vis["type"] != "role" || vis["value"] != "Administrators" {
+		t.Fatalf("expected visibility option applied, got %+v", payloads[0]["visibility"])
+	}
+
+	rawBody1, _ := json.Marshal(payloads[1]["body"])
+	if got := ADFToText(rawBody1); got != "slack_channel dry_run" {
+		t.Fatalf("unexpected plain comment text: %q", got)
+	}
+	props1, ok := payloads[1]["properties"].([]any)
+	if !ok || len(props1) != 1 {
+		t.Fatalf("expected 1 internal property, got %+v", payloads[1]["properties"])
+	}
+	propMap, ok := props1[0].(map[string]any)
+	if !ok || propMap["key"] != "sd.public.comment" {
+		t.Fatalf("expected sd.public.comment property, got %+v", props1[0])
+	}
+	propVal, ok := propMap["value"].(map[string]any)
+	if !ok || propVal["internal"] != true {
+		t.Fatalf("expected internal=true property value, got %+v", propMap["value"])
+	}
+}
+
+func TestCreateComment(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu         sync.Mutex
+		gotPayload map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/TD-2/comment" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		var p map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Errorf("decode payload: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		gotPayload = p
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"200"}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if _, err := client.Issues().CreateComment(context.Background(), "", "", false); err == nil || !strings.Contains(err.Error(), "ticket key") {
+		t.Fatalf("expected ticket key error first, got: %v", err)
+	}
+	if _, err := client.Issues().CreateComment(context.Background(), "TD-2", "   ", false); err == nil || !strings.Contains(err.Error(), "comment text") {
+		t.Fatalf("expected comment text error, got: %v", err)
+	}
+
+	c, err := client.Issues().CreateComment(context.Background(), " TD-2 ", "*bold* dry_run", true, WithCommentProperty("k", "v"))
+	if err != nil {
+		t.Fatalf("CreateComment: %v", err)
+	}
+	if c.ID != "200" {
+		t.Fatalf("expected comment ID 200, got %q", c.ID)
+	}
+
+	mu.Lock()
+	payload := gotPayload
+	mu.Unlock()
+
+	rawBody, _ := json.Marshal(payload["body"])
+	if got := ADFToText(rawBody); got != "*bold* dry_run" {
+		t.Fatalf("expected markup preserved through TextToADF, got %q", got)
+	}
+	props, ok := payload["properties"].([]any)
+	if !ok || len(props) != 2 {
+		t.Fatalf("expected internal + custom property, got %+v", payload["properties"])
+	}
+	p0, _ := props[0].(map[string]any)
+	p1, _ := props[1].(map[string]any)
+	if p0["key"] != "sd.public.comment" || p1["key"] != "k" || p1["value"] != "v" {
+		t.Fatalf("unexpected comment properties: %+v", props)
+	}
+}
+
+func TestFindIssuesMaxPagesAndTokenCycle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("max_pages_exceeded", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"nextPageToken":"tok-%d","issues":[{"id":"%d","key":"ABC-%d"}]}`, n, n, n)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{
+			FetchAll: true,
+			MaxPages: 2,
+		})
+		if err == nil || !strings.Contains(err.Error(), "max pages (2)") {
+			t.Fatalf("expected max pages error, got: %v", err)
+		}
+		if got := requests.Load(); got != 2 {
+			t.Fatalf("expected 2 requests before stopping, got %d", got)
+		}
+	})
+
+	t.Run("exact_max_pages_succeeds_on_is_last", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"nextPageToken":"tok-2","issues":[{"id":"1","key":"ABC-1"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"isLast":true,"nextPageToken":"tok-ignored","issues":[{"id":"2","key":"ABC-2"}]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{
+			FetchAll: true,
+			MaxPages: 2,
+		})
+		if err != nil {
+			t.Fatalf("expected success at exact MaxPages=2, got: %v", err)
+		}
+		if len(res.Issues) != 2 || !res.IsLast || requests.Load() != 2 {
+			t.Fatalf("unexpected result: issues=%d isLast=%v requests=%d", len(res.Issues), res.IsLast, requests.Load())
+		}
+	})
+
+	t.Run("max_pages_one_boundary_and_fetch_all_false", func(t *testing.T) {
+		t.Parallel()
+
+		srvLast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"isLast":true,"issues":[{"id":"1","key":"ABC-1"}]}`))
+		}))
+		defer srvLast.Close()
+
+		cLast, err := NewClient(WithBaseURL(srvLast.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+		res, err := cLast.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{FetchAll: true, MaxPages: 1})
+		if err != nil || len(res.Issues) != 1 || !res.IsLast {
+			t.Fatalf("MaxPages=1 with isLast=true failed: res=%+v err=%v", res, err)
+		}
+
+		var moreReqs atomic.Int32
+		srvMore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			moreReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"isLast":false,"nextPageToken":"tok-2","issues":[{"id":"1","key":"ABC-1"}]}`))
+		}))
+		defer srvMore.Close()
+
+		cMore, err := NewClient(WithBaseURL(srvMore.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+		// FetchAll=false ignores MaxPages=1.
+		single, err := cMore.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{FetchAll: false, MaxPages: 1})
+		if err != nil || len(single.Issues) != 1 {
+			t.Fatalf("FetchAll=false with MaxPages=1 failed: res=%+v err=%v", single, err)
+		}
+		// FetchAll=true fails on page 1 when more pages exist and MaxPages=1.
+		_, err = cMore.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{FetchAll: true, MaxPages: 1})
+		if err == nil || !strings.Contains(err.Error(), "max pages (1)") {
+			t.Fatalf("expected MaxPages=1 error, got: %v", err)
+		}
+		if moreReqs.Load() != 2 {
+			t.Fatalf("expected 2 total requests, got %d", moreReqs.Load())
+		}
+	})
+
+	t.Run("repeated_initial_token_returns_error", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"nextPageToken":"init-tok","issues":[{"id":"1","key":"ABC-1"}]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{
+			FetchAll:      true,
+			NextPageToken: " init-tok ",
+		})
+		if err == nil || !strings.Contains(err.Error(), "repeated nextPageToken") {
+			t.Fatalf("expected repeated initial token error, got: %v", err)
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("expected 1 request before initial token repeat stop, got %d", requests.Load())
+		}
+	})
+
+	t.Run("token_cycle_three_pages_returns_error", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				_, _ = w.Write([]byte(`{"nextPageToken":"tok-1","issues":[{"id":"1","key":"ABC-1"}]}`))
+			case 2:
+				_, _ = w.Write([]byte(`{"nextPageToken":"tok-2","issues":[{"id":"2","key":"ABC-2"}]}`))
+			default:
+				_, _ = w.Write([]byte(`{"nextPageToken":"tok-1","issues":[{"id":"3","key":"ABC-3"}]}`))
+			}
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{
+			FetchAll: true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "repeated nextPageToken") {
+			t.Fatalf("expected repeated token error, got: %v", err)
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("expected 3 requests before cycle stop, got %d", requests.Load())
+		}
+	})
+
+	t.Run("empty_intermediate_page_continues", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"isLast":false,"nextPageToken":"tok-2","issues":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"isLast":true,"issues":[{"id":"2","key":"ABC-2"}]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{FetchAll: true})
+		if err != nil {
+			t.Fatalf("expected empty intermediate page to continue, got: %v", err)
+		}
+		if len(res.Issues) != 1 || res.Issues[0].Key != "ABC-2" || !res.IsLast || requests.Load() != 2 {
+			t.Fatalf("unexpected result: %+v requests=%d", res, requests.Load())
+		}
+	})
+
+	t.Run("negative_max_pages_uses_default", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"nextPageToken":"tok-2","issues":[{"id":"1","key":"ABC-1"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"isLast":true,"issues":[{"id":"2","key":"ABC-2"}]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		res, err := client.Issues().FindIssues(context.Background(), "project = ABC", &FindIssuesOptions{
+			FetchAll: true,
+			MaxPages: -1,
+		})
+		if err != nil || len(res.Issues) != 2 || !res.IsLast || requests.Load() != 2 {
+			t.Fatalf("expected default max pages to succeed, got res=%+v requests=%d err=%v", res, requests.Load(), err)
+		}
+	})
 }
