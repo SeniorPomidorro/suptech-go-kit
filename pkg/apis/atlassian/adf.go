@@ -2,7 +2,10 @@ package atlassian
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ADF node types.
@@ -16,6 +19,7 @@ const (
 	adfTypeOrderedList = "orderedList"
 	adfTypeListItem    = "listItem"
 	adfTypeHardBreak   = "hardBreak"
+	adfTypeMention     = "mention"
 )
 
 // ADF mark types.
@@ -65,8 +69,57 @@ var inlineMarkers = []struct {
 //
 // Nesting is supported: *bold _and italic_* produces text with both marks.
 func TextToADF(text string) json.RawMessage {
-	blocks := splitCodeBlocks(text)
+	return marshalADFDoc(splitCodeBlocks(text, true))
+}
 
+// PlainTextToADF converts plain text into Atlassian Document Format without inline
+// markdown parsing, while still converting ``` fenced blocks into codeBlock nodes.
+func PlainTextToADF(text string) json.RawMessage {
+	return marshalADFDoc(splitCodeBlocks(text, false))
+}
+
+// MentionParagraphADF builds an ADF document whose first paragraph starts with a Jira
+// user mention followed by plain text (no inline markup or fenced code blocks).
+// Subsequent lines in text become separate plain paragraphs. If accountID is empty,
+// it degrades to plain text paragraphs without emitting an invalid mention node.
+func MentionParagraphADF(accountID, displayName, text string) json.RawMessage {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	id := strings.TrimSpace(accountID)
+	name := strings.TrimPrefix(strings.TrimSpace(displayName), "@")
+
+	if id == "" {
+		plain := text
+		if name != "" {
+			plain = "@" + name + text
+		}
+		return marshalADFDoc(textToParagraphs(plain, false))
+	}
+
+	mentionText := "@"
+	if name != "" {
+		mentionText = "@" + name
+	}
+
+	firstContent := []adfNode{{
+		Type: adfTypeMention,
+		Attrs: map[string]any{
+			"id":   id,
+			"text": mentionText,
+		},
+	}}
+
+	firstLine, rest, hasRest := strings.Cut(text, "\n")
+	if firstLine != "" {
+		firstContent = append(firstContent, adfNode{Type: adfTypeText, Text: firstLine})
+	}
+	blocks := []adfNode{{Type: adfTypeParagraph, Content: firstContent}}
+	if hasRest {
+		blocks = append(blocks, textToParagraphs(rest, false)...)
+	}
+	return marshalADFDoc(blocks)
+}
+
+func marshalADFDoc(blocks []adfNode) json.RawMessage {
 	doc := adfNode{
 		Type:    adfTypeDoc,
 		Version: 1,
@@ -79,7 +132,8 @@ func TextToADF(text string) json.RawMessage {
 
 // splitCodeBlocks splits text into paragraphs and code blocks (``` delimited).
 // Fences are only recognised at the beginning of a line (or the beginning of the string).
-func splitCodeBlocks(text string) []adfNode {
+func splitCodeBlocks(text string, inline bool) []adfNode {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var nodes []adfNode
 	const fence = "```"
 
@@ -89,7 +143,7 @@ func splitCodeBlocks(text string) []adfNode {
 			// Produce paragraphs when there is remaining text, or when no nodes
 			// have been emitted yet (preserves empty-string → single empty paragraph).
 			if text != "" || len(nodes) == 0 {
-				nodes = append(nodes, textToParagraphs(text)...)
+				nodes = append(nodes, textToParagraphs(text, inline)...)
 			}
 			break
 		}
@@ -97,8 +151,8 @@ func splitCodeBlocks(text string) []adfNode {
 		// Everything before the fence → paragraphs.
 		before := text[:start]
 		if before != "" {
-			before = strings.TrimRight(before, "\n")
-			nodes = append(nodes, textToParagraphs(before)...)
+			before = strings.TrimSuffix(before, "\n")
+			nodes = append(nodes, textToParagraphs(before, inline)...)
 		}
 
 		rest := text[start+len(fence):]
@@ -123,10 +177,15 @@ func splitCodeBlocks(text string) []adfNode {
 		code = strings.TrimRight(code, "\n")
 		nodes = append(nodes, makeCodeBlock(code))
 
-		// Continue after the closing fence.
+		// Continue after the closing fence, consuming trailing horizontal spaces on the fence line.
 		after := rest[end+len(fence):]
-		// Strip only the single newline that immediately follows the closing fence.
-		after = strings.TrimPrefix(after, "\n")
+		if nl := strings.IndexByte(after, '\n'); nl != -1 {
+			if strings.Trim(after[:nl], " \t") == "" {
+				after = after[nl+1:]
+			}
+		} else if strings.Trim(after, " \t") == "" {
+			after = ""
+		}
 		text = after
 	}
 	return nodes
@@ -151,25 +210,36 @@ func indexFence(s, fence string) int {
 }
 
 func makeCodeBlock(code string) adfNode {
+	if code == "" {
+		return adfNode{Type: adfTypeCodeBlock}
+	}
 	return adfNode{
 		Type:    adfTypeCodeBlock,
 		Content: []adfNode{{Type: adfTypeText, Text: code}},
 	}
 }
 
-// textToParagraphs splits plain text lines into paragraph nodes with inline formatting.
-func textToParagraphs(text string) []adfNode {
+// textToParagraphs splits plain text lines into paragraph nodes, optionally parsing inline formatting.
+func textToParagraphs(text string, inline bool) []adfNode {
 	lines := strings.Split(text, "\n")
 	paragraphs := make([]adfNode, 0, len(lines))
 
 	for _, line := range lines {
 		p := adfNode{Type: adfTypeParagraph}
 		if line != "" {
-			p.Content = parseInline(line)
+			if inline {
+				p.Content = parseInline(line)
+			} else {
+				p.Content = []adfNode{{Type: adfTypeText, Text: line}}
+			}
 		}
 		paragraphs = append(paragraphs, p)
 	}
 	return paragraphs
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // parseInline parses a single line for inline formatting markers with nesting support.
@@ -225,6 +295,12 @@ func parseInline(text string) []adfNode {
 				i++
 				continue
 			}
+			if end == 0 {
+				// Empty backtick span (``) must stay literal; Jira ADF forbids empty text nodes.
+				buf.WriteString("``")
+				i += 2
+				continue
+			}
 			flushBuf()
 			result = append(result, adfNode{
 				Type:  adfTypeText,
@@ -233,6 +309,20 @@ func parseInline(text string) []adfNode {
 			})
 			i = i + 1 + end + 1
 			continue
+		}
+
+		// Skip contiguous runs of identical delimiters adjacent to word runes
+		// (e.g. foo__bar, __init__, C++).
+		runEnd := i + 1
+		for runEnd < len(text) && text[runEnd] == ch {
+			runEnd++
+		}
+		if runEnd-i > 1 {
+			if wordBefore(text, i) || wordAt(text, runEnd) {
+				buf.WriteString(text[i:runEnd])
+				i = runEnd
+				continue
+			}
 		}
 
 		// Check if we already have this delimiter on the stack (closing).
@@ -244,10 +334,41 @@ func parseInline(text string) []adfNode {
 			}
 		}
 
+		prevWord := wordBefore(text, i)
+		nextWord := wordAt(text, i+1)
+
 		if found >= 0 {
-			// Closing: flush buffer, then wrap everything from stack entry's pos onward.
+			if nextWord || spaceBefore(text, i) {
+				if !prevWord && !spaceAt(text, i+1) {
+					// Stale unclosed opener (e.g. "_private_var and _italic_") becomes
+					// literal text so a new word-boundary opener can start cleanly.
+					flushBuf()
+					entry := stack[found]
+					result = insertLiteralText(result, entry.pos, string(entry.delim))
+					stack = append(stack[:found], stack[found+1:]...)
+					for si := found; si < len(stack); si++ {
+						stack[si].pos++
+					}
+					stack = append(stack, stackEntry{
+						delim:    ch,
+						markType: marker.markType,
+						pos:      len(result),
+					})
+					i++
+					continue
+				}
+				// Intra-word or space-preceded delimiters (e.g. a_b_c, 2 * 3) must not close formatting.
+				buf.WriteByte(ch)
+				i++
+				continue
+			}
+			// Closing: flush buffer, re-insert any unclosed inner delimiters as literals,
+			// then wrap everything from stack entry's pos onward.
 			flushBuf()
 			entry := stack[found]
+			for si := len(stack) - 1; si > found; si-- {
+				result = insertLiteralText(result, stack[si].pos, string(stack[si].delim))
+			}
 			stack = stack[:found]
 
 			// Collect the nodes that belong to this marked group.
@@ -255,12 +376,22 @@ func parseInline(text string) []adfNode {
 			copy(group, result[entry.pos:])
 			result = result[:entry.pos]
 
-			// Apply the mark to every text node in the group.
+			// Apply the mark to every text node in the group, except inline code
+			// (Jira ADF schema forbids combining code with strong/em/underline).
 			for gi := range group {
+				if slices.ContainsFunc(group[gi].Marks, func(m adfMark) bool { return m.Type == adfMarkCode }) {
+					continue
+				}
 				group[gi].Marks = append(group[gi].Marks, adfMark{Type: entry.markType})
 			}
 			result = append(result, group...)
 		} else {
+			// Intra-word or space-followed delimiters (e.g. slack_channel, 2 * 3) must not open formatting.
+			if prevWord || spaceAt(text, i+1) {
+				buf.WriteByte(ch)
+				i++
+				continue
+			}
 			// Opening: flush buffer and push onto stack.
 			flushBuf()
 			stack = append(stack, stackEntry{
@@ -277,20 +408,53 @@ func parseInline(text string) []adfNode {
 
 	// Any unclosed delimiters on the stack: re-insert delimiter characters as literal text.
 	// We process from innermost to outermost to maintain correct positions.
-	if len(stack) > 0 {
-		for si := len(stack) - 1; si >= 0; si-- {
-			entry := stack[si]
-			// Insert the delimiter character as a text node at the original position.
-			delimNode := adfNode{Type: adfTypeText, Text: string(entry.delim)}
-			expanded := make([]adfNode, 0, len(result)+1)
-			expanded = append(expanded, result[:entry.pos]...)
-			expanded = append(expanded, delimNode)
-			expanded = append(expanded, result[entry.pos:]...)
-			result = expanded
-		}
+	for si := len(stack) - 1; si >= 0; si-- {
+		entry := stack[si]
+		result = insertLiteralText(result, entry.pos, string(entry.delim))
 	}
 
 	return result
+}
+
+func wordBefore(s string, idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:idx])
+	return isWordRune(r)
+}
+
+func wordAt(s string, idx int) bool {
+	if idx >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[idx:])
+	return isWordRune(r)
+}
+
+func spaceBefore(s string, idx int) bool {
+	if idx <= 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:idx])
+	return unicode.IsSpace(r)
+}
+
+func spaceAt(s string, idx int) bool {
+	if idx >= len(s) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s[idx:])
+	return unicode.IsSpace(r)
+}
+
+func insertLiteralText(nodes []adfNode, pos int, s string) []adfNode {
+	delimNode := adfNode{Type: adfTypeText, Text: s}
+	expanded := make([]adfNode, 0, len(nodes)+1)
+	expanded = append(expanded, nodes[:pos]...)
+	expanded = append(expanded, delimNode)
+	expanded = append(expanded, nodes[pos:]...)
+	return expanded
 }
 
 // ADFToText extracts text from an ADF document, restoring inline formatting markers.
@@ -367,21 +531,27 @@ func renderInlineNodes(b *strings.Builder, nodes []adfNode) {
 		switch {
 		case node.Type == adfTypeHardBreak:
 			b.WriteByte('\n')
+		case node.Type == adfTypeMention:
+			if node.Text != "" {
+				b.WriteString(node.Text)
+			} else if t, ok := node.Attrs["text"].(string); ok {
+				b.WriteString(t)
+			}
 		case node.Type == adfTypeText:
 			// Determine which delimiters wrap this text node.
-			var open, close strings.Builder
+			var delims []byte
 			for _, m := range node.Marks {
 				if d, ok := markToDelim[m.Type]; ok {
-					open.WriteByte(d)
-					close.WriteByte(d)
+					delims = append(delims, d)
 				}
 			}
-			b.WriteString(open.String())
+			for _, d := range delims {
+				b.WriteByte(d)
+			}
 			b.WriteString(node.Text)
 			// Close in reverse order.
-			cl := close.String()
-			for j := len(cl) - 1; j >= 0; j-- {
-				b.WriteByte(cl[j])
+			for j := len(delims) - 1; j >= 0; j-- {
+				b.WriteByte(delims[j])
 			}
 			// the text would lose a hyperlink's target, so keep it once after the linked run
 			href := linkHref(node.Marks)
@@ -389,7 +559,7 @@ func renderInlineNodes(b *strings.Builder, nodes []adfNode) {
 				b.WriteString(" (" + href + ")")
 			}
 		default:
-			// Unknown inline nodes (mention, emoji, inlineCard, etc.):
+			// Unknown inline nodes (emoji, inlineCard, etc.):
 			// extract any nested text or fall back to node's own text field.
 			if node.Text != "" {
 				b.WriteString(node.Text)

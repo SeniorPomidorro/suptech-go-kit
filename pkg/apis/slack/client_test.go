@@ -2,11 +2,14 @@ package slack
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
@@ -67,6 +70,9 @@ func TestGetConversationListUsesCursorPagination(t *testing.T) {
 		q := r.URL.Query()
 		if q.Get("types") != "public_channel,private_channel" {
 			t.Fatalf("unexpected types value: %q", q.Get("types"))
+		}
+		if q.Get("exclude_archived") != "true" {
+			t.Fatalf("expected exclude_archived=true, got %q", q.Get("exclude_archived"))
 		}
 		if q.Get("team_id") != "T123" {
 			t.Fatalf("unexpected team_id: %q", q.Get("team_id"))
@@ -367,4 +373,286 @@ func TestSlackClientRespectsBasePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PostMessage failed: %v", err)
 	}
+}
+
+func TestFindConversationByName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("early_exit_on_first_page", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.URL.Path != "/conversations.list" {
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			q := r.URL.Query()
+			if q.Get("exclude_archived") != "true" {
+				t.Errorf("expected exclude_archived=true, got %q", q.Get("exclude_archived"))
+			}
+			if q.Get("types") != "public_channel" {
+				t.Errorf("expected types=public_channel, got %q", q.Get("types"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C1","name":"monitoring-a"},{"id":"C2","name":"monitoring-b"}],"response_metadata":{"next_cursor":"page-2"}}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		ch, err := client.Conversations().FindConversationByName(context.Background(), "monitoring-b", true, []string{"public_channel"})
+		if err != nil {
+			t.Fatalf("FindConversationByName: %v", err)
+		}
+		if ch.ID != "C2" || ch.Name != "monitoring-b" {
+			t.Fatalf("unexpected channel: %+v", ch)
+		}
+		if got := requests.Load(); got != 1 {
+			t.Fatalf("expected early exit after 1 request, got %d", got)
+		}
+	})
+
+	t.Run("found_on_second_page", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				if r.URL.Query().Get("cursor") != "" {
+					t.Errorf("expected empty first cursor, got %q", r.URL.Query().Get("cursor"))
+				}
+				// Include "target-extra" so prefix/substring matching would fail.
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C1","name":"target-extra"}],"response_metadata":{"next_cursor":"c2"}}`))
+				return
+			}
+			if got := r.URL.Query().Get("cursor"); got != "c2" {
+				t.Errorf("expected second request cursor c2, got %q", got)
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C2","name":"target"}],"response_metadata":{"next_cursor":""}}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		ch, err := client.Conversations().FindConversationByName(context.Background(), " target ", true, []string{"public_channel"})
+		if err != nil {
+			t.Fatalf("FindConversationByName: %v", err)
+		}
+		if ch.ID != "C2" || requests.Load() != 2 {
+			t.Fatalf("unexpected channel/requests: ch=%+v requests=%d", ch, requests.Load())
+		}
+	})
+
+	t.Run("not_found", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C1","name":"other-1"}],"response_metadata":{"next_cursor":"c2"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C2","name":"other-2"}],"response_metadata":{"next_cursor":""}}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Conversations().FindConversationByName(context.Background(), "missing", true, []string{"public_channel"})
+		if !errors.Is(err, ErrChannelNotFound) {
+			t.Fatalf("expected ErrChannelNotFound, got: %v", err)
+		}
+		if requests.Load() != 2 {
+			t.Fatalf("expected 2 requests, got %d", requests.Load())
+		}
+	})
+
+	t.Run("repeated_cursor_returns_error", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C1","name":"other"}],"response_metadata":{"next_cursor":"a"}}`))
+			case 2:
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C2","name":"other2"}],"response_metadata":{"next_cursor":"b"}}`))
+			default:
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C3","name":"other3"}],"response_metadata":{"next_cursor":"a"}}`))
+			}
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Conversations().FindConversationByName(context.Background(), "missing", true, []string{"public_channel"})
+		if err == nil || !strings.Contains(err.Error(), "repeated cursor") {
+			t.Fatalf("expected repeated cursor error, got: %v", err)
+		}
+		if errors.Is(err, ErrChannelNotFound) {
+			t.Fatalf("repeated cursor error must not match ErrChannelNotFound: %v", err)
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("expected 3 requests before cycle detection, got %d", requests.Load())
+		}
+	})
+
+	t.Run("max_pages_exceeded", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"ok":true,"channels":[{"id":"C%d","name":"other-%d"}],"response_metadata":{"next_cursor":"c-%d"}}`, n, n, n)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Conversations().FindConversationByName(context.Background(), "missing", true, []string{"public_channel"})
+		if err == nil || !strings.Contains(err.Error(), "max pages") {
+			t.Fatalf("expected max pages error, got: %v", err)
+		}
+		if errors.Is(err, ErrChannelNotFound) {
+			t.Fatalf("max pages error must not match ErrChannelNotFound: %v", err)
+		}
+		if got := requests.Load(); got != defaultMaxConversationPages {
+			t.Fatalf("expected %d requests, got %d", defaultMaxConversationPages, got)
+		}
+	})
+
+	t.Run("empty_name_validation", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected HTTP request %s %s on empty name", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+		_, err = client.Conversations().FindConversationByName(context.Background(), "  ", true, nil)
+		if err == nil || !strings.Contains(err.Error(), "conversation name is required") {
+			t.Fatalf("expected conversation name validation error, got: %v", err)
+		}
+		if errors.Is(err, ErrChannelNotFound) {
+			t.Fatalf("validation error must not match ErrChannelNotFound: %v", err)
+		}
+	})
+}
+
+func TestGetConversationListRepeatedCursorAndMaxPages(t *testing.T) {
+	t.Parallel()
+
+	t.Run("repeated_cursor_returns_error", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			switch n {
+			case 1:
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C1"}],"response_metadata":{"next_cursor":"c1"}}`))
+			case 2:
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C2"}],"response_metadata":{"next_cursor":"c2"}}`))
+			default:
+				_, _ = w.Write([]byte(`{"ok":true,"channels":[{"id":"C3"}],"response_metadata":{"next_cursor":"c1"}}`))
+			}
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Conversations().GetConversationList(context.Background(), true, nil)
+		if err == nil || !strings.Contains(err.Error(), "repeated cursor") {
+			t.Fatalf("expected repeated cursor error, got: %v", err)
+		}
+		if requests.Load() != 3 {
+			t.Fatalf("expected 3 requests, got %d", requests.Load())
+		}
+	})
+
+	t.Run("exact_max_pages_succeeds", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			next := fmt.Sprintf("c-%d", n)
+			if n == defaultMaxConversationPages {
+				next = ""
+			}
+			_, _ = fmt.Fprintf(w, `{"ok":true,"channels":[{"id":"C%d"}],"response_metadata":{"next_cursor":%q}}`, n, next)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		channels, err := client.Conversations().GetConversationList(context.Background(), false, nil)
+		if err != nil {
+			t.Fatalf("expected exact %d pages to succeed, got: %v", defaultMaxConversationPages, err)
+		}
+		if len(channels) != defaultMaxConversationPages || requests.Load() != defaultMaxConversationPages {
+			t.Fatalf("unexpected channels/requests: len=%d requests=%d", len(channels), requests.Load())
+		}
+	})
+
+	t.Run("max_pages_exceeded", func(t *testing.T) {
+		t.Parallel()
+
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"ok":true,"channels":[{"id":"C%d"}],"response_metadata":{"next_cursor":"c-%d"}}`, n, n)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Conversations().GetConversationList(context.Background(), false, nil)
+		if err == nil || !strings.Contains(err.Error(), "max pages") {
+			t.Fatalf("expected max pages error, got: %v", err)
+		}
+		if got := requests.Load(); got != defaultMaxConversationPages {
+			t.Fatalf("expected %d requests, got %d", defaultMaxConversationPages, got)
+		}
+	})
 }
