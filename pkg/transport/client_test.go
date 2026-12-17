@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -50,6 +51,52 @@ func TestDoJSONRetriesOnTransientStatus(t *testing.T) {
 	}
 	if attempt != 3 {
 		t.Fatalf("expected 3 attempts, got %d", attempt)
+	}
+}
+
+func TestRetryReadsOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		method string
+		body   string
+		want   int
+	}{
+		{"", "", 2},
+		{http.MethodGet, "", 2},
+		{http.MethodHead, "", 2},
+		{http.MethodPost, "replayable", 1},
+		{http.MethodPost, "", 1},
+		{http.MethodPut, "replayable", 1},
+		{http.MethodDelete, "", 1},
+	} {
+		t.Run(tc.method+tc.body, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			client := New(WithRetryReadsOnly(), WithRetry(RetryConfig{MaxAttempts: 2, InitialBackoff: time.Nanosecond}))
+			req, err := http.NewRequest(tc.method, srv.URL, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.method == "" {
+				// NewRequest normalizes the empty method, a literal request does not.
+				req = &http.Request{URL: req.URL}
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if n := int(calls.Load()); n != tc.want || (resp.StatusCode == http.StatusOK) != (tc.want == 2) {
+				t.Fatalf("got HTTP %d after %d calls, expected %d calls", resp.StatusCode, n, tc.want)
+			}
+		})
 	}
 }
 

@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// ErrUserGroupNotFound indicates that no active group has the requested handle.
+var ErrUserGroupNotFound = errors.New("slack: active user group not found")
+
+// ErrUserGroupAmbiguous indicates that more than one active group matches a handle.
+var ErrUserGroupAmbiguous = errors.New("slack: ambiguous user group handle")
+
 // UserGroupsService provides Slack user groups operations.
 type UserGroupsService struct {
 	client *Client
@@ -31,13 +37,52 @@ func (s *UserGroupsService) CreateUserGroup(ctx context.Context, name, tag strin
 		return nil, err
 	}
 
+	// A lost response must not trigger a second create even with a custom retry policy.
+	req.GetBody = nil
 	var response struct {
 		UserGroup UserGroup `json:"usergroup"`
 	}
 	if err := s.client.do(req, &response); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(response.UserGroup.ID) == "" || !strings.EqualFold(response.UserGroup.Handle, tag) || response.UserGroup.Disabled() {
+		return nil, errors.New("slack: unexpected created user group")
+	}
 	return &response.UserGroup, nil
+}
+
+// FindUserGroupByHandle matches an active handle, ignoring case. Display names
+// and IDs are never used as aliases. Only a complete list can establish absence.
+func (s *UserGroupsService) FindUserGroupByHandle(ctx context.Context, handle string) (*UserGroup, error) {
+	handle = strings.TrimSpace(handle)
+	if handle == "" || strings.HasPrefix(handle, "@") {
+		return nil, errors.New("slack: user group handle without @ is required")
+	}
+	groups, err := s.ListUserGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var match UserGroup
+	for i := range groups {
+		group := &groups[i]
+		if group.Disabled() {
+			continue
+		}
+		if strings.TrimSpace(group.Handle) == "" {
+			return nil, errors.New("slack: missing user group handle")
+		}
+		if !strings.EqualFold(group.Handle, handle) {
+			continue
+		}
+		if match.ID != "" && match.ID != group.ID {
+			return nil, ErrUserGroupAmbiguous
+		}
+		match = *group
+	}
+	if match.ID == "" {
+		return nil, ErrUserGroupNotFound
+	}
+	return &match, nil
 }
 
 // ListUserGroups lists active user groups.
@@ -63,6 +108,14 @@ func (s *UserGroupsService) ListUserGroupsWithRequest(ctx context.Context, req *
 	}
 	if err := s.client.do(httpReq, &response); err != nil {
 		return nil, err
+	}
+	if response.UserGroups == nil {
+		return nil, errors.New("slack: missing user group list")
+	}
+	for i := range response.UserGroups {
+		if strings.TrimSpace(response.UserGroups[i].ID) == "" {
+			return nil, errors.New("slack: missing user group ID")
+		}
 	}
 	return response.UserGroups, nil
 }
@@ -100,8 +153,8 @@ func (s *UserGroupsService) ListUserGroupUsers(ctx context.Context, req *ListUse
 	if err := s.client.do(httpReq, &response); err != nil {
 		return nil, err
 	}
-	if len(response.Users) == 0 {
-		return []string{}, nil
+	if response.Users == nil {
+		return nil, errors.New("slack: missing user group members")
 	}
 	return response.Users, nil
 }
@@ -163,6 +216,9 @@ func (s *UserGroupsService) UpdateUserGroupUsers(ctx context.Context, req *Updat
 	}
 	if err := s.client.do(httpReq, &response); err != nil {
 		return nil, err
+	}
+	if response.UserGroup.ID != userGroupID {
+		return nil, errors.New("slack: unexpected updated user group ID")
 	}
 	return &response.UserGroup, nil
 }

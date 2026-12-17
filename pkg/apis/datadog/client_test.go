@@ -110,6 +110,57 @@ func TestClient_FindTeamByHandle_ExactMatchAcrossPages(t *testing.T) {
 	}
 }
 
+func TestClient_GetTeam(t *testing.T) {
+	t.Parallel()
+	const team = `{"data":{"type":"team","id":"team-1","attributes":{"name":"Alerts","handle":"alerts"}}}`
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   *datadog.Team
+	}{
+		"found":     {http.StatusOK, team, &datadog.Team{ID: "team-1", Name: "Alerts", Handle: "alerts"}},
+		"missing":   {http.StatusNotFound, `{}`, nil},
+		"denied":    {http.StatusForbidden, `{}`, nil},
+		"other_id":  {http.StatusOK, strings.Replace(team, "team-1", "other", 1), nil},
+		"malformed": {http.StatusOK, `{"data":{"id":"team-1","type":"team"}}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := serveClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/v2/team/team-1" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			got, err := client.GetTeam(context.Background(), "team-1")
+			if !reflect.DeepEqual(got, tc.want) || (err == nil) != (tc.want != nil) {
+				t.Fatalf("GetTeam = %#v, %v; want %#v", got, err, tc.want)
+			}
+			if errors.Is(err, datadog.ErrTeamNotFound) != (tc.status == http.StatusNotFound) {
+				t.Fatalf("incorrect absence classification: %v", err)
+			}
+			if tc.status != http.StatusOK {
+				var apiErr *transport.APIError
+				if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status {
+					t.Fatalf("expected HTTP error %d, got %v", tc.status, err)
+				}
+			}
+		})
+	}
+}
+
+func TestClient_GetTeamRejectsInvalidIDs(t *testing.T) {
+	t.Parallel()
+	client := serveClient(t, func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("invalid ID sent to Datadog: %s", r.URL)
+	})
+	for _, id := range []string{"", " ", ".", ".."} {
+		if _, err := client.GetTeam(context.Background(), id); err == nil || errors.Is(err, datadog.ErrTeamNotFound) {
+			t.Errorf("ID %q: expected validation error, got %v", id, err)
+		}
+	}
+}
+
 func TestClient_FindTeamByHandle_DistinguishesAbsenceFromFailures(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -159,6 +210,30 @@ func TestClient_FindTeamByHandle_RepeatedPageIsNotAbsence(t *testing.T) {
 	})
 	if _, err := client.FindTeamByHandle(context.Background(), "alerts"); err == nil || errors.Is(err, datadog.ErrTeamNotFound) {
 		t.Fatalf("repeated page must fail the lookup, got %v", err)
+	}
+}
+
+func TestClient_FindTeamByHandle_RepeatedFinalPageIsNotAbsence(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	client := serveClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if n := calls.Add(1); n > 2 || r.URL.Query().Get("page[number]") != strconv.Itoa(int(n-1)) {
+			t.Errorf("unexpected page: %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, `{"meta":{"pagination":{"total":200}},"data":[`)
+		for i := range 100 {
+			if i != 0 {
+				_, _ = io.WriteString(w, ",")
+			}
+			_, _ = fmt.Fprintf(w, `{"id":"%d","type":"team","attributes":{"name":"Infra","handle":"infra-%d"}}`, i, i)
+		}
+		_, _ = io.WriteString(w, `]}`)
+	})
+	got, err := client.FindTeamByHandle(context.Background(), "alerts")
+	if got != nil || err == nil || errors.Is(err, datadog.ErrTeamNotFound) || calls.Load() != 2 {
+		t.Fatalf("repeated terminal page: got %#v, %v after %d requests", got, err, calls.Load())
 	}
 }
 

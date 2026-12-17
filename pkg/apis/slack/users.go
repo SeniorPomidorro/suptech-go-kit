@@ -37,6 +37,9 @@ func (s *UsersService) GetUserByID(ctx context.Context, userID string) (*User, e
 	if err := s.client.do(req, &response); err != nil {
 		return nil, err
 	}
+	if response.User.ID != userID {
+		return nil, errors.New("slack: unexpected user ID")
+	}
 	return &response.User, nil
 }
 
@@ -59,29 +62,14 @@ func (s *UsersService) GetUsersByID(ctx context.Context, userIDs []string) ([]Us
 
 // GetUsersByGroupID returns users belonging to a user group.
 func (s *UsersService) GetUsersByGroupID(ctx context.Context, userGroupID string) ([]User, error) {
-	if strings.TrimSpace(userGroupID) == "" {
-		return nil, errors.New("slack: user group ID is required")
-	}
-
-	params := url.Values{}
-	params.Set("usergroup", userGroupID)
-	s.client.withTeamID(params)
-
-	req, err := s.client.newGetRequest(ctx, "usergroups.users.list", params)
+	ids, err := s.client.UserGroups().ListUserGroupUsers(ctx, &ListUserGroupUsersRequest{UserGroup: userGroupID})
 	if err != nil {
 		return nil, err
 	}
-
-	var response struct {
-		Users []string `json:"users"`
-	}
-	if err := s.client.do(req, &response); err != nil {
-		return nil, err
-	}
-	if len(response.Users) == 0 {
+	if len(ids) == 0 {
 		return []User{}, nil
 	}
-	return s.GetUsersByID(ctx, response.Users)
+	return s.GetUsersByID(ctx, ids)
 }
 
 // GetUserByEmail returns user by email.
@@ -103,6 +91,9 @@ func (s *UsersService) GetUserByEmail(ctx context.Context, email string) (*User,
 	}
 	if err := s.client.do(req, &response); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(response.User.ID) == "" {
+		return nil, errors.New("slack: missing user ID")
 	}
 	return &response.User, nil
 }
@@ -152,6 +143,9 @@ func (s *UsersService) ListUsers(ctx context.Context, req *ListUsersRequest) (*L
 			return nil, err
 		}
 
+		if response.Members == nil {
+			return nil, errors.New("slack: missing users list")
+		}
 		if !req.FetchAll {
 			return &response, nil
 		}
