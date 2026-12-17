@@ -9,6 +9,7 @@
 - Atlassian (Jira Issues/Users, Jira Assets, Jira Operations, Atlassian Teams)
 - Slack (MVP + Iteration 2: Views, Canvas, Socket Mode)
 - GitLab (raw file download)
+- Datadog (teams and Slack integration channels)
 - Shared HTTP transport with retry/timeout/error handling
 
 The goal is to avoid rewriting the same integration plumbing for each API: auth, retries, pagination, error handling, and safe `context.Context` usage.
@@ -188,6 +189,12 @@ _ = raw
 ### `pkg/apis/gitlab`
 
 - `DownloadRawFileByURL`
+
+### `pkg/apis/datadog`
+
+- Teams: `FindTeamByHandle` (exact match, `ErrTeamNotFound` on absence), `CreateTeam`
+- Slack integration: `GetSlackChannel`, `CreateSlackChannel` (use names such as `#alerts`; a missing channel returns `transport.APIError` with status 404)
+- Configure `WithAPIKey`, `WithAppKey`, and optionally `WithBaseURL` for your Datadog site. Creates are not retried by default.
 
 ## Update Issue & ADF Helpers
 
