@@ -60,7 +60,7 @@ func NewClient(opts ...Option) (*Client, error) {
 		return nil, errors.New("slack: base URL must include scheme and host")
 	}
 	if cfg.transport == nil {
-		cfg.transport = transport.New()
+		cfg.transport = transport.New(transport.WithRetryReadsOnly())
 	}
 
 	client := &Client{
@@ -100,7 +100,8 @@ func WithTeamID(teamID string) Option {
 	}
 }
 
-// WithTransport injects shared transport client.
+// WithTransport supplies a custom transport and its retry policy. For mixed
+// reads and writes, use transport.WithRetryReadsOnly as the default client does.
 func WithTransport(tr *transport.Client) Option {
 	return func(cfg *config) {
 		if tr != nil {
@@ -235,49 +236,42 @@ func (c *Client) do(req *http.Request, out any) error {
 	if err != nil {
 		return fmt.Errorf("slack: read response body: %w", err)
 	}
-	if len(body) == 0 {
-		return nil
-	}
+	return decodeResponse(body, out)
+}
 
+func decodeResponse(body []byte, out any) error {
+	// Struct decoding folds case: an unrelated "OK" or "ERROR" could turn
+	// a Slack rejection into success. Only the exact wire keys are authoritative.
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err == nil {
-		if okRaw, hasOK := raw["ok"]; hasOK {
-			var ok bool
-			if err := json.Unmarshal(okRaw, &ok); err == nil && !ok {
-				return parseSlackError(raw)
-			}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return fmt.Errorf("slack: decode response status: %w", err)
+	}
+	switch string(raw["ok"]) {
+	case "false":
+		return &Error{
+			Code:     rawString(raw["error"]),
+			Needed:   rawString(raw["needed"]),
+			Provided: rawString(raw["provided"]),
+			Warning:  rawString(raw["warning"]),
 		}
+	case "true":
+	default:
+		return errors.New("slack: missing or invalid response status")
 	}
-
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("slack: decode response: %w", err)
+	if out != nil {
+		if err := json.Unmarshal(body, out); err != nil {
+			return fmt.Errorf("slack: decode response: %w", err)
+		}
 	}
 	return nil
 }
 
-func parseSlackError(raw map[string]json.RawMessage) error {
-	result := &Error{
-		Code:     rawString(raw, "error"),
-		Needed:   rawString(raw, "needed"),
-		Provided: rawString(raw, "provided"),
-		Warning:  rawString(raw, "warning"),
-	}
-	return result
-}
-
-func rawString(raw map[string]json.RawMessage, key string) string {
-	value, ok := raw[key]
-	if !ok {
+func rawString(data json.RawMessage) string {
+	var value string
+	if len(data) == 0 || json.Unmarshal(data, &value) != nil {
 		return ""
 	}
-	var result string
-	if err := json.Unmarshal(value, &result); err != nil {
-		return ""
-	}
-	return result
+	return value
 }
 
 func (c *Client) withTeamID(form url.Values) {

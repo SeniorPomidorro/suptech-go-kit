@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -117,10 +118,19 @@ func (s *ConversationsService) listConversationsPage(ctx context.Context, cursor
 	if err := s.client.do(req, &response); err != nil {
 		return nil, "", err
 	}
+	if response.Channels == nil {
+		return nil, "", errors.New("slack: missing conversations list")
+	}
+	for i := range response.Channels {
+		if strings.TrimSpace(response.Channels[i].ID) == "" {
+			return nil, "", errors.New("slack: missing conversation ID")
+		}
+	}
 	return response.Channels, strings.TrimSpace(response.ResponseMetadata.NextCursor), nil
 }
 
-// CreateConversation creates a Slack channel.
+// CreateConversation creates a Slack channel directly. A taken name returns
+// ErrCodeNameTaken; the operation never lists or adopts existing channels.
 func (s *ConversationsService) CreateConversation(ctx context.Context, name string, isPrivate bool) (*Conversation, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("slack: conversation name is required")
@@ -137,12 +147,23 @@ func (s *ConversationsService) CreateConversation(ctx context.Context, name stri
 	if err != nil {
 		return nil, err
 	}
+	// A server failure may arrive after Slack created the channel.
+	req.GetBody = nil
+	return s.channelResponse(req, "")
+}
 
+func (s *ConversationsService) channelResponse(req *http.Request, expectedID string) (*Conversation, error) {
 	var response struct {
 		Channel Conversation `json:"channel"`
 	}
 	if err := s.client.do(req, &response); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(response.Channel.ID) == "" || (expectedID != "" && response.Channel.ID != expectedID) {
+		return nil, errors.New("slack: missing or unexpected conversation ID")
+	}
+	if expectedID == "" && strings.TrimSpace(response.Channel.Name) == "" {
+		return nil, errors.New("slack: missing created conversation name")
 	}
 	return &response.Channel, nil
 }
@@ -161,13 +182,7 @@ func (s *ConversationsService) GetChannelByID(ctx context.Context, channelID str
 		return nil, err
 	}
 
-	var response struct {
-		Channel Conversation `json:"channel"`
-	}
-	if err := s.client.do(req, &response); err != nil {
-		return nil, err
-	}
-	return &response.Channel, nil
+	return s.channelResponse(req, channelID)
 }
 
 // GetHistory fetches message history from a conversation.
@@ -275,13 +290,20 @@ func (s *ConversationsService) JoinConversation(ctx context.Context, channelID s
 		return nil, err
 	}
 
-	var response struct {
-		Channel Conversation `json:"channel"`
+	return s.channelResponse(req, channelID)
+}
+
+// InviteUserToChannel invites one user. Inviting an existing member or the
+// caller itself is a no-op. A batch rejection must not mask other users' failures.
+func (s *ConversationsService) InviteUserToChannel(ctx context.Context, channelID, userID string) error {
+	if userID == "" || strings.ContainsAny(userID, ", \t\r\n") {
+		return errors.New("slack: a single user ID is required")
 	}
-	if err := s.client.do(req, &response); err != nil {
-		return nil, err
+	_, err := s.InviteUsersToChannel(ctx, []string{userID}, channelID)
+	if IsErrorCode(err, ErrCodeAlreadyInChannel, ErrCodeCantInviteSelf) {
+		return nil
 	}
-	return &response.Channel, nil
+	return err
 }
 
 // InviteUsersToChannel invites users to a channel.
@@ -303,11 +325,5 @@ func (s *ConversationsService) InviteUsersToChannel(ctx context.Context, userIDs
 		return nil, err
 	}
 
-	var response struct {
-		Channel Conversation `json:"channel"`
-	}
-	if err := s.client.do(req, &response); err != nil {
-		return nil, err
-	}
-	return &response.Channel, nil
+	return s.channelResponse(req, channelID)
 }

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
 )
 
 const (
@@ -17,7 +19,7 @@ const (
 	maxTeamPages  = 1000
 )
 
-// ErrTeamNotFound reports that no Datadog team has the requested exact handle.
+// ErrTeamNotFound reports a missing team by ID or exact handle.
 var ErrTeamNotFound = errors.New("datadog: team not found")
 
 // Team is a Datadog team.
@@ -62,6 +64,29 @@ type teamDocument struct {
 	Data teamResource `json:"data"`
 }
 
+// GetTeam fetches a team by its immutable Datadog ID.
+func (c *Client) GetTeam(ctx context.Context, id string) (*Team, error) {
+	if strings.TrimSpace(id) == "" || id == "." || id == ".." {
+		return nil, errors.New("datadog: team ID is required")
+	}
+	var reply teamDocument
+	if err := c.doJSON(ctx, http.MethodGet, teamsPath+"/"+url.PathEscape(id), nil, nil, &reply); err != nil {
+		var apiErr *transport.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %w", ErrTeamNotFound, err)
+		}
+		return nil, fmt.Errorf("datadog: get team: %w", err)
+	}
+	team, err := reply.Data.team()
+	if err != nil {
+		return nil, fmt.Errorf("datadog: get team: %w", err)
+	}
+	if team.ID != id {
+		return nil, errors.New("datadog: get team: unexpected ID in response")
+	}
+	return &team, nil
+}
+
 // FindTeamByHandle looks for an exact, case-sensitive handle. ErrTeamNotFound
 // is returned only after all pages of valid search results have been exhausted.
 func (c *Client) FindTeamByHandle(ctx context.Context, handle string) (*Team, error) {
@@ -93,6 +118,14 @@ func (c *Client) FindTeamByHandle(ctx context.Context, handle string) (*Team, er
 			}
 		}
 
+		// A repeated final page can otherwise appear to satisfy the advertised total.
+		if len(reply.Data) > 0 {
+			nextID := reply.Data[len(reply.Data)-1].ID
+			if nextID == lastID {
+				return nil, errors.New("datadog: find team: pagination did not advance")
+			}
+			lastID = nextID
+		}
 		seen += len(reply.Data)
 		// The SDK uses zero-based page numbers and stops on a short page.
 		// Honor optional pagination hints, but do not follow upstream URLs.
@@ -109,10 +142,9 @@ func (c *Client) FindTeamByHandle(ctx context.Context, handle string) (*Team, er
 			}
 			return nil, ErrTeamNotFound
 		}
-		if len(reply.Data) == 0 || reply.Data[len(reply.Data)-1].ID == lastID {
+		if len(reply.Data) == 0 {
 			return nil, errors.New("datadog: find team: pagination did not advance")
 		}
-		lastID = reply.Data[len(reply.Data)-1].ID
 	}
 	return nil, errors.New("datadog: find team: pagination limit exceeded")
 }

@@ -25,11 +25,10 @@ type Option func(*Client)
 
 // Client is a Datadog REST API client.
 type Client struct {
-	baseURL string
-	apiKey  string
-	appKey  string
-	read    *transport.Client
-	write   *transport.Client
+	baseURL   string
+	apiKey    string
+	appKey    string
+	transport *transport.Client
 }
 
 // NewClient creates a Datadog client. Both API and application keys are required.
@@ -52,7 +51,7 @@ func NewClient(opts ...Option) (*Client, error) {
 	if !validKey(c.appKey) {
 		return nil, errors.New("datadog: application key must be nonempty and contain only visible ASCII characters")
 	}
-	if c.read == nil {
+	if c.transport == nil {
 		// These authentication headers must not follow redirects to another endpoint.
 		httpClient := &http.Client{
 			Timeout: 30 * time.Second,
@@ -60,11 +59,7 @@ func NewClient(opts ...Option) (*Client, error) {
 				return http.ErrUseLastResponse
 			},
 		}
-		c.read = transport.New(transport.WithHTTPClient(httpClient))
-		c.write = transport.New(
-			transport.WithHTTPClient(httpClient),
-			transport.WithRetry(transport.RetryConfig{MaxAttempts: 1}),
-		)
+		c.transport = transport.New(transport.WithHTTPClient(httpClient), transport.WithRetryReadsOnly())
 	}
 	return c, nil
 }
@@ -87,9 +82,9 @@ func WithAppKey(key string) Option {
 
 // WithTransport supplies a transport for reads and writes. Configure its HTTP
 // client to reject redirects so Datadog keys are not forwarded, and disable
-// retries for non-idempotent creates. The default transport does both.
+// write retries with transport.WithRetryReadsOnly. The default transport does both.
 func WithTransport(tr *transport.Client) Option {
-	return func(c *Client) { c.read, c.write = tr, tr }
+	return func(c *Client) { c.transport = tr }
 }
 
 func parseBaseURL(raw string) (string, error) {
@@ -130,14 +125,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	}
 
 	var payload io.Reader
-	tr := c.read
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("encode request: %w", c.safeError(err))
 		}
 		payload = bytes.NewReader(data)
-		tr = c.write
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, payload)
 	if err != nil {
@@ -150,7 +143,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, query url.Valu
 	req.Header.Set("DD-API-KEY", c.apiKey)
 	req.Header.Set("DD-APPLICATION-KEY", c.appKey)
 
-	resp, err := tr.Do(req)
+	resp, err := c.transport.Do(req)
 	if err != nil {
 		return fmt.Errorf("send request: %w", c.safeError(err))
 	}

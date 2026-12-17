@@ -44,6 +44,7 @@ import (
 tr := transport.New(
 	transport.WithTimeout(10*time.Second),
 	transport.WithRetry(transport.RetryConfig{MaxAttempts: 3}),
+	transport.WithRetryReadsOnly(),
 )
 ```
 
@@ -162,7 +163,8 @@ _ = raw
 - `transport.New(opts...)`
 - `Do(req)`
 - `DoJSON(req, out)`
-- Options: `WithTimeout`, `WithRetry`, `WithLogger`, `WithBaseHeaders`
+- Options: `WithTimeout`, `WithRetry`, `WithRetryReadsOnly`, `WithLogger`, `WithBaseHeaders`
+- `WithRetryReadsOnly()` limits retries to GET and HEAD, including when a write has a replayable body. The default Slack Web API and Datadog clients use this policy. When injecting a shared transport, configure its retry policy explicitly.
 
 ### `pkg/apis/atlassian`
 
@@ -177,8 +179,11 @@ _ = raw
 
 ### `pkg/apis/slack`
 
-- User groups: `CreateUserGroup`, `ListUserGroups`, `ListUserGroupUsers`, `UpdateUserGroupUsers`
-- Conversations: `GetConversationList`, `CreateConversation`, `GetChannelByID`, `JoinConversation`, `InviteUsersToChannel`, `GetHistory`, `GetReplies`
+- User groups: `CreateUserGroup`, `ListUserGroups`, `FindUserGroupByHandle` (active group, case-insensitive exact handle without `@`; `ErrUserGroupNotFound` or `ErrUserGroupAmbiguous`), `ListUserGroupUsers`, `UpdateUserGroupUsers`
+- Conversations: `GetConversationList`, `CreateConversation`, `GetChannelByID`, `JoinConversation`, `InviteUserToChannel`, `InviteUsersToChannel`, `GetHistory`, `GetReplies`
+  - `CreateConversation` sends a direct create without listing channels. Use `IsErrorCode(err, ErrCodeNameTaken)` for conflicts. Channel and user group creates are not replayed even with a custom retry policy.
+  - `InviteUserToChannel(ctx, channelID, userID)` treats `already_in_channel` and `cant_invite_self` as no-ops for one user. `InviteUsersToChannel` preserves batch errors.
+  - A missing or malformed response status is an error. An absent list of channels or user groups is not an empty list.
 - Messages: `PostMessage`, `PostEphemeralMessage`, `UpdateMessage`
 - Users: `GetUserByID`, `GetUsersByID`, `GetUsersByGroupID`, `GetUserByEmail`, `ListUsers` (`FetchAll`)
 
@@ -192,7 +197,7 @@ _ = raw
 
 ### `pkg/apis/datadog`
 
-- Teams: `FindTeamByHandle` (exact match, `ErrTeamNotFound` on absence), `CreateTeam`
+- Teams: `GetTeam` (by ID), `FindTeamByHandle` (exact match), `CreateTeam`. Both lookups return `ErrTeamNotFound` on absence; use `errors.Is` to check it.
 - Slack integration: `GetSlackChannel`, `CreateSlackChannel` (use names such as `#alerts`; a missing channel returns `transport.APIError` with status 404)
 - Configure `WithAPIKey`, `WithAppKey`, and optionally `WithBaseURL` for your Datadog site. Creates are not retried by default.
 

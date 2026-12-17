@@ -60,6 +60,7 @@ var defaultRetryConfig = RetryConfig{
 type Client struct {
 	httpClient     *http.Client
 	retry          RetryConfig
+	retryReadsOnly bool
 	logger         Logger
 	baseHeaders    http.Header
 	errorBodyLimit int64
@@ -130,6 +131,12 @@ func WithRetry(cfg RetryConfig) Option {
 	}
 }
 
+// WithRetryReadsOnly limits the configured retry policy to GET and HEAD.
+// Use it when the same client also sends non-idempotent writes.
+func WithRetryReadsOnly() Option {
+	return func(c *Client) { c.retryReadsOnly = true }
+}
+
 // WithLogger configures request logging.
 func WithLogger(logger Logger) Option {
 	return func(c *Client) {
@@ -171,7 +178,8 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 
 	attempts := c.retry.MaxAttempts
 	replayable := req.Body == nil || req.GetBody != nil
-	if !replayable {
+	// net/http treats an empty Request.Method as GET.
+	if !replayable || (c.retryReadsOnly && req.Method != "" && req.Method != http.MethodGet && req.Method != http.MethodHead) {
 		attempts = 1
 	}
 

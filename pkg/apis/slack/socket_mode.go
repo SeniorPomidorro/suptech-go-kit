@@ -332,25 +332,14 @@ func (c *SocketModeClient) openConnection(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("slack: read apps.connections.open response: %w", err)
 	}
-	if len(body) == 0 {
-		return "", errors.New("slack: empty apps.connections.open response")
+	var response struct {
+		URL string `json:"url"`
 	}
-
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return "", fmt.Errorf("slack: decode apps.connections.open response: %w", err)
+	if err := decodeResponse(body, &response); err != nil {
+		return "", err
 	}
-
-	if okRaw, hasOK := raw["ok"]; hasOK {
-		var ok bool
-		if err := json.Unmarshal(okRaw, &ok); err == nil && !ok {
-			return "", parseSlackError(raw)
-		}
-	}
-
-	socketURL := rawString(raw, "url")
-	if strings.TrimSpace(socketURL) == "" {
+	if strings.TrimSpace(response.URL) == "" {
 		return "", errors.New("slack: apps.connections.open did not return socket URL")
 	}
-	return socketURL, nil
+	return response.URL, nil
 }
