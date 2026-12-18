@@ -205,7 +205,7 @@ _ = raw
 
 ### `pkg/apis/llm`
 
-- `CreateChatCompletion` for any OpenAI-compatible API, such as an LLM gateway. `ResponseFormat{Type: ResponseFormatJSONObject}` asks for a JSON answer.
+- `CreateChatCompletion` for any OpenAI-compatible API, such as an LLM gateway. `ResponseFormat{Type: ResponseFormatJSONObject}` asks for a JSON answer; `Metadata` is passed through to the gateway.
 - Configure `WithBaseURL` with the API root that precedes `/chat/completions` (for example `https://gateway.example.com/v1`) and `WithAPIKey` (sent as a bearer token).
 - A completion is billed per call, so it is not retried by default. A non-2xx answer is a `*transport.APIError` with the status only, because the body can echo the prompt. A successful result has at least one choice.
 

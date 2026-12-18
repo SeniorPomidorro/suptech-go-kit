@@ -40,6 +40,8 @@ type ChatCompletionRequest struct {
 	Temperature    *float64        `json:"temperature,omitempty"`
 	MaxTokens      int             `json:"max_tokens,omitempty"`
 	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	// Metadata is passed through to the gateway, for example to tag the caller's environment.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // ChatCompletion is a completed chat response. It has at least one choice.
