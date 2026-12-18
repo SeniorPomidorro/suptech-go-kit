@@ -7,7 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
 )
+
+// ErrSlackChannelNotFound reports a 404 from the Slack integration channel lookup.
+var ErrSlackChannelNotFound = errors.New("datadog: Slack integration channel not found")
 
 // SlackChannel is a channel configured in the Datadog Slack integration.
 type SlackChannel struct {
@@ -25,7 +30,7 @@ type SlackChannelDisplay struct {
 }
 
 // GetSlackChannel gets a configured Slack channel. The name includes the #
-// prefix. An HTTP 404 is returned as a wrapped *transport.APIError.
+// prefix. A 404 matches ErrSlackChannelNotFound and retains the underlying *transport.APIError.
 func (c *Client) GetSlackChannel(ctx context.Context, account, name string) (*SlackChannel, error) {
 	path, err := slackChannelsPath(account, name)
 	if err != nil {
@@ -33,6 +38,10 @@ func (c *Client) GetSlackChannel(ctx context.Context, account, name string) (*Sl
 	}
 	var reply SlackChannel
 	if err := c.doJSON(ctx, http.MethodGet, path+"/"+url.PathEscape(name), nil, nil, &reply); err != nil {
+		var apiErr *transport.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %w", ErrSlackChannelNotFound, err)
+		}
 		return nil, fmt.Errorf("datadog: get Slack channel: %w", err)
 	}
 	if reply.Name != name {

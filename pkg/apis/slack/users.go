@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const defaultListUsersFetchAllThrottle = time.Second
+
+var userIDPattern = regexp.MustCompile(`^[UW][A-Z0-9]+$`)
 
 // UsersService provides Slack users operations.
 type UsersService struct {
@@ -72,8 +75,9 @@ func (s *UsersService) GetUsersByGroupID(ctx context.Context, userGroupID string
 	return s.GetUsersByID(ctx, ids)
 }
 
-// GetUserByEmail returns a user by email. This is a form POST, so transports
-// configured with WithRetryReadsOnly make one attempt.
+// GetUserByEmail returns a user and requires a valid user ID in the reply.
+// Inactive users returned by Slack retain their Deleted flag. This is a form
+// POST, so transports configured with WithRetryReadsOnly make one attempt.
 func (s *UsersService) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	if strings.TrimSpace(email) == "" {
 		return nil, errors.New("slack: email is required")
@@ -92,8 +96,8 @@ func (s *UsersService) GetUserByEmail(ctx context.Context, email string) (*User,
 	if err := s.client.do(req, &response); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(response.User.ID) == "" {
-		return nil, errors.New("slack: missing user ID")
+	if !userIDPattern.MatchString(response.User.ID) {
+		return nil, errors.New("slack: invalid user ID in email lookup response")
 	}
 	return &response.User, nil
 }
