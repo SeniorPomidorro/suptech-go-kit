@@ -72,16 +72,16 @@ func (s *UsersService) GetUsersByGroupID(ctx context.Context, userGroupID string
 	return s.GetUsersByID(ctx, ids)
 }
 
-// GetUserByEmail returns user by email.
+// GetUserByEmail returns a user by email. This is a form POST, so transports
+// configured with WithRetryReadsOnly make one attempt.
 func (s *UsersService) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	if strings.TrimSpace(email) == "" {
 		return nil, errors.New("slack: email is required")
 	}
 
-	params := url.Values{}
-	params.Set("email", email)
-
-	req, err := s.client.newGetRequest(ctx, "users.lookupByEmail", params)
+	// Keep email out of URLs and transport errors. Like Slack's Node SDK, use
+	// a form POST even for reads: https://docs.slack.dev/apis/web-api/#basics
+	req, err := s.client.newFormRequest(ctx, "users.lookupByEmail", url.Values{"email": {email}})
 	if err != nil {
 		return nil, err
 	}
