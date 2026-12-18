@@ -30,6 +30,58 @@ func TestGetUserByEmailKeepsAddressOutOfURL(t *testing.T) {
 	}
 }
 
+func TestUsersService_GetUserByEmail_ValidatesReplyID(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body       string
+		id         string
+		rejectedID string
+	}{
+		"enterprise_user": {body: `{"ok":true,"user":{"id":"W123ABC456","deleted":true}}`, id: "W123ABC456"},
+		"empty":           {body: `{"ok":true,"user":{"id":""}}`},
+		"prefix_only":     {body: `{"ok":true,"user":{"id":"U"}}`},
+		"channel":         {body: `{"ok":true,"user":{"id":"C123"}}`},
+		"user_group":      {body: `{"ok":true,"user":{"id":"S123"}}`},
+		"comma_separated": {body: `{"ok":true,"user":{"id":"U123,U456"}}`, rejectedID: "U123,U456"},
+		"whitespace":      {body: `{"ok":true,"user":{"id":"U123 "}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const email = "private@example.invalid"
+			client := serveSlack(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+
+			user, err := client.Users().GetUserByEmail(context.Background(), email)
+
+			if tc.id != "" {
+				if err != nil || user == nil || user.ID != tc.id || !user.Deleted {
+					t.Fatalf("lookup = %#v, %v; want deleted enterprise user %s", user, err, tc.id)
+				}
+				return
+			}
+			if err == nil || user != nil || IsErrorCode(err, "users_not_found") {
+				t.Fatalf("lookup = %#v, %v; want malformed-response error", user, err)
+			}
+			if strings.Contains(err.Error(), email) || (tc.rejectedID != "" && strings.Contains(err.Error(), tc.rejectedID)) {
+				t.Fatal("lookup error exposes request or response data")
+			}
+		})
+	}
+}
+
+func TestUsersService_GetUserByEmail_PreservesNotFound(t *testing.T) {
+	t.Parallel()
+	client := serveSlack(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":false,"error":"users_not_found"}`))
+	})
+
+	user, err := client.Users().GetUserByEmail(context.Background(), "missing@example.invalid")
+
+	if user != nil || !IsErrorCode(err, "users_not_found") {
+		t.Fatalf("lookup = %#v, %v; want Slack users_not_found", user, err)
+	}
+}
+
 func TestListUsersSinglePageWithParams(t *testing.T) {
 	t.Parallel()
 

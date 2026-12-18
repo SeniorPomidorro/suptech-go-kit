@@ -186,6 +186,7 @@ _ = raw
   - A missing or malformed response status is an error. An absent list of channels or user groups is not an empty list.
 - Messages: `PostMessage`, `PostEphemeralMessage`, `UpdateMessage`
 - Users: `GetUserByID`, `GetUsersByID`, `GetUsersByGroupID`, `GetUserByEmail`, `ListUsers` (`FetchAll`)
+  - `GetUserByEmail` rejects malformed user IDs separately from Slack's `users_not_found` error.
 
 - Views: `OpenView`, `UpdateView`
 - Canvas: `CreateCanvas`, `ShareCanvas`
@@ -198,7 +199,7 @@ _ = raw
 ### `pkg/apis/datadog`
 
 - Teams: `GetTeam` (by ID), `FindTeamByHandle` (exact match), `CreateTeam`. Both lookups return `ErrTeamNotFound` on absence; use `errors.Is` to check it.
-- Slack integration: `GetSlackChannel`, `CreateSlackChannel` (use names such as `#alerts`; a missing channel returns `transport.APIError` with status 404)
+- Slack integration: `GetSlackChannel`, `CreateSlackChannel` (use names such as `#alerts`). A lookup 404 matches `ErrSlackChannelNotFound` via `errors.Is` and preserves the underlying `*transport.APIError`.
 - Configure `WithAPIKey`, `WithAppKey`, and optionally `WithBaseURL` for your Datadog site. Creates are not retried by default.
 
 ## Update Issue & ADF Helpers

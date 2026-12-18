@@ -168,7 +168,7 @@ func TestClient_FindTeamByHandle_DistinguishesAbsenceFromFailures(t *testing.T) 
 		status  int
 		missing bool
 	}{
-		"empty_data":        {body: `{"data":[]}`, missing: true},
+		"empty_data":       {body: `{"data":[]}`, missing: true},
 		"different_case":   {body: `{"data":[{"id":"other","type":"team","attributes":{"name":"Alerts","handle":"Alerts"}}]}`, missing: true},
 		"null_data":        {body: `{"data":null}`},
 		"no_data":          {body: `{}`},
@@ -309,21 +309,36 @@ func TestClient_SlackChannel_UsesEscapedPathAndDisplayFields(t *testing.T) {
 	})
 }
 
-func TestClient_GetSlackChannel_PreservesNotFoundWithoutEchoedCredentials(t *testing.T) {
+func TestClient_GetSlackChannel_ClassifiesLookupErrorsWithoutEchoedCredentials(t *testing.T) {
 	t.Parallel()
-	client := serveClient(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Request-ID", r.Header.Get("DD-API-KEY"))
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, r.Header.Get("DD-APPLICATION-KEY"))
-	})
+	for name, tc := range map[string]struct {
+		status   int
+		notFound bool
+	}{
+		"missing":     {status: http.StatusNotFound, notFound: true},
+		"forbidden":   {status: http.StatusForbidden},
+		"unavailable": {status: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := serveClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Request-ID", r.Header.Get("DD-API-KEY"))
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, r.Header.Get("DD-APPLICATION-KEY"))
+			}, datadog.WithTransport(transport.New(transport.WithRetry(transport.RetryConfig{MaxAttempts: 1}))))
 
-	got, err := client.GetSlackChannel(context.Background(), "workspace", "#missing")
-	var apiErr *transport.APIError
-	if got != nil || !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-		t.Fatalf("GetSlackChannel = %#v, %v; want API error 404", got, err)
-	}
-	if strings.Contains(err.Error(), appKey) || strings.Contains(apiErr.RequestID, apiKey) || strings.Contains(apiErr.Headers.Get("X-Request-ID"), apiKey) {
-		t.Fatal("API error contains echoed credentials")
+			got, err := client.GetSlackChannel(context.Background(), "workspace", "#alerts")
+
+			var apiErr *transport.APIError
+			if got != nil || !errors.As(err, &apiErr) || apiErr.StatusCode != tc.status {
+				t.Fatalf("GetSlackChannel = %#v, %v; want API error %d", got, err, tc.status)
+			}
+			if notFound := errors.Is(err, datadog.ErrSlackChannelNotFound); notFound != tc.notFound {
+				t.Fatalf("not-found classification for HTTP %d = %t; want %t", tc.status, notFound, tc.notFound)
+			}
+			if strings.Contains(err.Error(), appKey) || strings.Contains(apiErr.RequestID, apiKey) || strings.Contains(apiErr.Headers.Get("X-Request-ID"), apiKey) {
+				t.Fatal("API error contains echoed credentials")
+			}
+		})
 	}
 }
 
