@@ -476,3 +476,66 @@ func TestOperationsGetTeamMembersRefusesABlankAccountID(t *testing.T) {
 		t.Fatalf("expected an error before any request, got err=%v after %d requests", err, calls)
 	}
 }
+
+func TestOperationsCloseAlert(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Fatalf("unexpected method: %s", r.Method)
+		}
+		if r.URL.Path != "/jsm/ops/api/cloud-1/v1/alerts/al-7/close" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != `{"source":"autocloser","note":"acked for 31 minutes"}` {
+			t.Fatalf("unexpected body: %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"result":"Request will be processed","requestId":"req-close-1","took":0.01}`))
+	}))
+	defer srv.Close()
+
+	resp, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "al-7", &CloseAlertRequest{
+		Source: "autocloser",
+		Note:   "acked for 31 minutes",
+	})
+	if err != nil {
+		t.Fatalf("CloseAlert failed: %v", err)
+	}
+	if resp.RequestID != "req-close-1" {
+		t.Fatalf("unexpected request id: %q", resp.RequestID)
+	}
+}
+
+func TestOperationsCloseAlertRequiresAlertID(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("no request expected, got %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	if _, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "  ", nil); err == nil {
+		t.Fatal("expected an error for a blank alert ID")
+	}
+}
+
+func TestOperationsGetAlertDecodesAckTime(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"al-1","status":"acked","acknowledged":true,"ackTime":"2026-09-06T13:26:11.150Z"}`))
+	}))
+	defer srv.Close()
+
+	alert, err := newTimelineClient(t, srv.URL).Operations().GetAlert(context.Background(), "al-1")
+	if err != nil {
+		t.Fatalf("GetAlert failed: %v", err)
+	}
+	if alert.AckTime != "2026-09-06T13:26:11.150Z" {
+		t.Fatalf("unexpected ack time: %q", alert.AckTime)
+	}
+}

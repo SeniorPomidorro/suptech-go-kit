@@ -7,6 +7,20 @@ type CreateAlertResponse struct {
 	Took      float64 `json:"took,omitempty"`
 }
 
+// CloseAlertRequest holds the optional details recorded with an alert close.
+type CloseAlertRequest struct {
+	User   string `json:"user,omitempty"`
+	Source string `json:"source,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+// CloseAlertResponse acknowledges a close request; the API applies it asynchronously.
+type CloseAlertResponse struct {
+	Result    string  `json:"result,omitempty"`
+	RequestID string  `json:"requestId,omitempty"`
+	Took      float64 `json:"took,omitempty"`
+}
+
 // Alert is a Jira Operations alert DTO.
 type Alert struct {
 	ID              string         `json:"id,omitempty"`
@@ -29,6 +43,7 @@ type Alert struct {
 	Count           int            `json:"count,omitempty"`
 	CreatedAt       string         `json:"createdAt,omitempty"`
 	UpdatedAt       string         `json:"updatedAt,omitempty"`
+	AckTime         string         `json:"ackTime,omitempty"`
 	LastOccurredAt  string         `json:"lastOccurredAt,omitempty"`
 	SnoozedUntil    string         `json:"snoozedUntil,omitempty"`
 	IntegrationType string         `json:"integrationType,omitempty"`
