@@ -11,6 +11,25 @@ import (
 	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
 )
 
+func TestGetUserByEmailKeepsAddressOutOfURL(t *testing.T) {
+	t.Parallel()
+	const email = "oncall+alerts@example.invalid"
+	client := serveSlack(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.RequestURI != "/users.lookupByEmail" {
+			t.Errorf("expected a POST to users.lookupByEmail without query parameters")
+		}
+		if r.Header.Get("Authorization") != "Bearer xoxb-test" || r.PostFormValue("email") != email {
+			t.Error("expected bearer authentication and the complete email in the form body")
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"user":{"id":"U123"}}`))
+	})
+
+	user, err := client.Users().GetUserByEmail(context.Background(), email)
+	if err != nil || user == nil || user.ID != "U123" {
+		t.Fatalf("lookup returned %#v, %v; want U123", user, err)
+	}
+}
+
 func TestListUsersSinglePageWithParams(t *testing.T) {
 	t.Parallel()
 
