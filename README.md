@@ -10,6 +10,7 @@
 - Slack (MVP + Iteration 2: Views, Canvas, Socket Mode)
 - GitLab (raw file download)
 - Datadog (teams and Slack integration channels)
+- LLM (OpenAI-compatible chat completions)
 - Shared HTTP transport with retry/timeout/error handling
 
 The goal is to avoid rewriting the same integration plumbing for each API: auth, retries, pagination, error handling, and safe `context.Context` usage.
@@ -201,6 +202,12 @@ _ = raw
 - Teams: `GetTeam` (by ID), `FindTeamByHandle` (exact match), `CreateTeam`. Both lookups return `ErrTeamNotFound` on absence; use `errors.Is` to check it.
 - Slack integration: `GetSlackChannel`, `CreateSlackChannel` (use names such as `#alerts`). A lookup 404 matches `ErrSlackChannelNotFound` via `errors.Is` and preserves the underlying `*transport.APIError`.
 - Configure `WithAPIKey`, `WithAppKey`, and optionally `WithBaseURL` for your Datadog site. Creates are not retried by default.
+
+### `pkg/apis/llm`
+
+- `CreateChatCompletion` for any OpenAI-compatible API, such as an LLM gateway. `ResponseFormat{Type: ResponseFormatJSONObject}` asks for a JSON answer.
+- Configure `WithBaseURL` with the API root that precedes `/chat/completions` (for example `https://gateway.example.com/v1`) and `WithAPIKey` (sent as a bearer token).
+- A completion is billed per call, so it is not retried by default. A non-2xx answer is a `*transport.APIError` with the status only, because the body can echo the prompt. A successful result has at least one choice.
 
 ## Update Issue & ADF Helpers
 
