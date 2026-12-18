@@ -7,13 +7,6 @@ type CreateAlertResponse struct {
 	Took      float64 `json:"took,omitempty"`
 }
 
-// CloseAlertRequest holds the optional details recorded with an alert close.
-type CloseAlertRequest struct {
-	User   string `json:"user,omitempty"`
-	Source string `json:"source,omitempty"`
-	Note   string `json:"note,omitempty"`
-}
-
 // CloseAlertResponse acknowledges a close request; the API applies it asynchronously.
 type CloseAlertResponse struct {
 	Result    string  `json:"result,omitempty"`

@@ -479,44 +479,33 @@ func TestOperationsGetTeamMembersRefusesABlankAccountID(t *testing.T) {
 
 func TestOperationsCloseAlert(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		req      *CloseAlertRequest
-		wantBody string
-	}{
-		"with_details": {req: &CloseAlertRequest{Source: "autocloser", Note: "acked for 31 minutes"}, wantBody: `{"source":"autocloser","note":"acked for 31 minutes"}`},
-		// a nil request sends an empty object, not a JSON null
-		"nil_request": {wantBody: `{}`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/jsm/ops/api/cloud-1/v1/alerts/al-7/close" {
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-				}
-				body, err := io.ReadAll(r.Body)
-				if err != nil {
-					t.Errorf("read body: %v", err)
-				}
-				if string(body) != tc.wantBody {
-					t.Errorf("unexpected body: %s", body)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusAccepted)
-				if _, err := w.Write([]byte(`{"result":"Request will be processed","requestId":"req-close-1","took":0.01}`)); err != nil {
-					t.Errorf("write response: %v", err)
-				}
-			}))
-			defer srv.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/jsm/ops/api/cloud-1/v1/alerts/al-7/close" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		// the close takes no details, so the body is an empty object, never a JSON null
+		if string(body) != `{}` {
+			t.Errorf("unexpected body: %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		if _, err := w.Write([]byte(`{"result":"Request will be processed","requestId":"req-close-1","took":0.01}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer srv.Close()
 
-			resp, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "al-7", tc.req)
+	resp, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "al-7")
 
-			if err != nil {
-				t.Fatalf("CloseAlert failed: %v", err)
-			}
-			if resp.RequestID != "req-close-1" {
-				t.Fatalf("unexpected request id: %q", resp.RequestID)
-			}
-		})
+	if err != nil {
+		t.Fatalf("CloseAlert failed: %v", err)
+	}
+	if resp.RequestID != "req-close-1" {
+		t.Fatalf("unexpected request id: %q", resp.RequestID)
 	}
 }
 
@@ -527,7 +516,7 @@ func TestOperationsCloseAlertRequiresAlertID(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "  ", nil)
+	_, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "  ")
 
 	if err == nil {
 		t.Fatal("expected an error for a blank alert ID")
