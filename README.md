@@ -169,7 +169,8 @@ _ = raw
 
 ### `pkg/apis/atlassian`
 
-- Issues: `CreateIssue`, `GetIssue`, `UpdateIssue`, `SaveStoryPoints`, `FindIssues` (`FetchAll`), `ManageTags`, `CreateComment`, `AddAttachment`, `GetChangelog`, `GetTransitions`, `DoTransition`
+- Issues: `CreateIssue`, `GetIssue`, `UpdateIssue`, `SaveStoryPoints`, `FindIssues` (`FetchAll`), `ManageTags`, `CreateComment`, `AddAttachment`, `DownloadAttachment`, `GetChangelog`, `GetTransitions`, `DoTransition`
+- `Issues().DownloadAttachment(ctx, attachmentID)` downloads a Jira attachment by numeric ID. The default limit is `atlassian.MaxUploadBytes` (25 MiB). Pass a limit in MiB to override it, e.g. `Issues().DownloadAttachment(ctx, attachmentID, 10)`. Oversized files return `atlassian.ErrAttachmentTooLarge` and no partial data.
 - ADF helpers: `TextToADF`, `ADFToText`
 - Users: `FindUsers`, `BulkGetUsers`, `ListGroupMembers` (all active members of a group, every page)
 - Assets: `SearchObjectsAQL` (`FetchAll`), `CreateObject`, `DeleteObject`, `UpdateObject`, `GetObject`

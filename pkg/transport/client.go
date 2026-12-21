@@ -172,6 +172,17 @@ func WithErrorBodyLimit(limit int64) Option {
 
 // Do executes request with retries for transient failures.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	return c.do(req, c.httpClient)
+}
+
+// DoNoRedirect returns the first redirect response without following its Location.
+func (c *Client) DoNoRedirect(req *http.Request) (*http.Response, error) {
+	client := *c.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c.do(req, &client)
+}
+
+func (c *Client) do(req *http.Request, client *http.Client) (*http.Response, error) {
 	if req == nil {
 		return nil, errors.New("transport: request is nil")
 	}
@@ -191,7 +202,7 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		}
 		c.applyBaseHeaders(attemptReq.Header)
 
-		resp, err := c.httpClient.Do(attemptReq)
+		resp, err := client.Do(attemptReq)
 		if err != nil {
 			if !c.shouldRetryError(req.Context(), err) || attempt == attempts {
 				return nil, err
