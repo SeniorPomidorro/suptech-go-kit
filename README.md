@@ -10,6 +10,7 @@
 - Slack (MVP + Iteration 2: Views, Canvas, Socket Mode)
 - GitLab (raw file download)
 - Datadog (teams and Slack integration channels)
+- LLM (OpenAI-compatible chat completions)
 - Shared HTTP transport with retry/timeout/error handling
 
 The goal is to avoid rewriting the same integration plumbing for each API: auth, retries, pagination, error handling, and safe `context.Context` usage.
@@ -174,7 +175,7 @@ _ = raw
 - Assets: `SearchObjectsAQL` (`FetchAll`), `CreateObject`, `DeleteObject`, `UpdateObject`, `GetObject`
   - Structured request types: `CreateAssetObjectRequest`, `UpdateAssetObjectRequest`
   - Simplified factory functions: `NewCreateAssetObjectRequest`, `NewUpdateAssetObjectRequest`
-- Operations: `CreateAlert`, `GetAlert`, `ListAlerts`, `EnableOpsForTeam`, `ListTeams`, `ListNotificationRules`, `ListSchedules`, `GetSchedule`, `ListOnCalls`, `GetTimeline`; `GetTeamMembers` and `SetTeamMemberRole` (a member's operations team role) call the undocumented Operations web gateway on the site, so they need the site `WithBaseURL` and an ops or assets cloud id
+- Operations: `CreateAlert`, `GetAlert`, `ListAlerts`, `CloseAlert` (the API accepts it with 202 and closes the alert asynchronously; it takes no close details, a note sent with the close is dropped; `Alert.AckTime` is when it was acknowledged), `EnableOpsForTeam`, `ListTeams`, `ListNotificationRules`, `ListSchedules`, `GetSchedule`, `ListOnCalls`, `GetTimeline`; `GetTeamMembers` and `SetTeamMemberRole` (a member's operations team role) call the undocumented Operations web gateway on the site, so they need the site `WithBaseURL` and an ops or assets cloud id
 - Teams (Atlassian teams behind the Jira Team field, through the site gateway): `ListTeams`, `CreateTeam`, `LinkTeam` (sync members from a group), `RenameTeam`, `DeleteTeam`, each requiring the site id (the API needs it on some calls, though its spec calls it optional). `CreateTeam` is never retried, since a replayed create makes a second team
 
 ### `pkg/apis/slack`
@@ -201,6 +202,12 @@ _ = raw
 - Teams: `GetTeam` (by ID), `FindTeamByHandle` (exact match), `CreateTeam`. Both lookups return `ErrTeamNotFound` on absence; use `errors.Is` to check it.
 - Slack integration: `GetSlackChannel`, `CreateSlackChannel` (use names such as `#alerts`). A lookup 404 matches `ErrSlackChannelNotFound` via `errors.Is` and preserves the underlying `*transport.APIError`.
 - Configure `WithAPIKey`, `WithAppKey`, and optionally `WithBaseURL` for your Datadog site. Creates are not retried by default.
+
+### `pkg/apis/llm`
+
+- `CreateChatCompletion` for any OpenAI-compatible API, such as an LLM gateway. `ResponseFormat{Type: ResponseFormatJSONObject}` asks for a JSON answer; `Metadata` is passed through to the gateway.
+- Configure `WithBaseURL` with the API root that precedes `/chat/completions` (for example `https://gateway.example.com/v1`) and `WithAPIKey` (sent as a bearer token).
+- A completion is billed per call, so it is not retried by default. A non-2xx answer is a `*transport.APIError` with the status only, because the body can echo the prompt. A successful result has at least one choice.
 
 ## Update Issue & ADF Helpers
 

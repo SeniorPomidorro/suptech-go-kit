@@ -60,6 +60,32 @@ func (s *OperationsService) GetAlert(ctx context.Context, alertID string) (*Aler
 	return &alert, nil
 }
 
+// CloseAlert asks Jira Operations to close an alert. The API accepts the request
+// with 202 and closes the alert asynchronously; RequestID identifies the request.
+// The close takes no details: a note or source sent with it is dropped, so add a
+// note separately if one is needed.
+func (s *OperationsService) CloseAlert(ctx context.Context, alertID string) (*CloseAlertResponse, error) {
+	if strings.TrimSpace(alertID) == "" {
+		return nil, errors.New("atlassian: alert ID is required")
+	}
+
+	path, err := s.client.opsPath("/alerts/" + url.PathEscape(alertID) + "/close")
+	if err != nil {
+		return nil, err
+	}
+
+	httpReq, err := s.client.newCloudRequest(ctx, http.MethodPost, path, nil, struct{}{})
+	if err != nil {
+		return nil, err
+	}
+
+	var resp CloseAlertResponse
+	if err := s.client.transport.DoJSON(httpReq, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // ListAlerts lists alerts with optional filters.
 func (s *OperationsService) ListAlerts(ctx context.Context, opts *ListAlertsOptions) (*AlertsListResult, error) {
 	path, err := s.client.opsPath("/alerts")

@@ -476,3 +476,79 @@ func TestOperationsGetTeamMembersRefusesABlankAccountID(t *testing.T) {
 		t.Fatalf("expected an error before any request, got err=%v after %d requests", err, calls)
 	}
 }
+
+func TestOperationsCloseAlert(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/jsm/ops/api/cloud-1/v1/alerts/al-7/close" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		// the close takes no details, so the body is an empty object, never a JSON null
+		if string(body) != `{}` {
+			t.Errorf("unexpected body: %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		if _, err := w.Write([]byte(`{"result":"Request will be processed","requestId":"req-close-1","took":0.01}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	resp, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "al-7")
+
+	if err != nil {
+		t.Fatalf("CloseAlert failed: %v", err)
+	}
+	if resp.RequestID != "req-close-1" {
+		t.Fatalf("unexpected request id: %q", resp.RequestID)
+	}
+}
+
+func TestOperationsCloseAlertRequiresAlertID(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("no request expected, got %s %s", r.Method, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	_, err := newTimelineClient(t, srv.URL).Operations().CloseAlert(context.Background(), "  ")
+
+	if err == nil {
+		t.Fatal("expected an error for a blank alert ID")
+	}
+}
+
+// The live API sends ackTime as an ISO date-time string (format seen on an acknowledged alert),
+// omits it on alerts never acknowledged and may send null; none of these may fail the page.
+func TestOperationsListAlertsDecodesAckTime(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{"count":3,"values":[` +
+			`{"id":"al-1","status":"acked","acknowledged":true,"ackTime":"2026-09-06T13:26:11.150Z"},` +
+			`{"id":"al-2","status":"open","acknowledged":false},` +
+			`{"id":"al-3","status":"acked","acknowledged":true,"ackTime":null}]}`)); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	result, err := newTimelineClient(t, srv.URL).Operations().ListAlerts(context.Background(), &ListAlertsOptions{Query: "status:open AND acknowledged:true"})
+
+	if err != nil {
+		t.Fatalf("ListAlerts failed: %v", err)
+	}
+	got := map[string]string{}
+	for _, alert := range result.Values {
+		got[alert.ID] = alert.AckTime
+	}
+	want := map[string]string{"al-1": "2026-09-06T13:26:11.150Z", "al-2": "", "al-3": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected ack times: %v", got)
+	}
+}
