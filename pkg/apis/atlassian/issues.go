@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
 )
 
 const defaultMaxPages = 1000
@@ -448,6 +451,59 @@ func (s *IssuesService) CreateCommentADF(ctx context.Context, ticketKey string, 
 		return nil, err
 	}
 	return &comment, nil
+}
+
+const bytesPerMiB = 1024 * 1024
+
+// MaxUploadBytes is the default size limit for attachments downloaded for upload.
+const MaxUploadBytes int64 = 25 * bytesPerMiB
+
+// ErrAttachmentTooLarge means the file exceeds the caller's download limit.
+var ErrAttachmentTooLarge = errors.New("atlassian: attachment exceeds download limit")
+
+// DownloadAttachment downloads a Jira file by numeric ID up to MaxUploadBytes.
+// Pass one positive limit in MiB to override the default.
+func (s *IssuesService) DownloadAttachment(ctx context.Context, attachmentID string, maxMiB ...int64) ([]byte, error) {
+	attachmentID = strings.TrimSpace(attachmentID)
+	if id, err := strconv.ParseUint(attachmentID, 10, 64); err != nil || id == 0 {
+		return nil, errors.New("atlassian: positive numeric attachment ID is required")
+	}
+	maxBytes := MaxUploadBytes
+	if len(maxMiB) > 0 {
+		if len(maxMiB) != 1 || maxMiB[0] <= 0 || maxMiB[0] > math.MaxInt64/bytesPerMiB {
+			return nil, errors.New("atlassian: expected one positive attachment limit in MiB")
+		}
+		maxBytes = maxMiB[0] * bytesPerMiB
+	}
+
+	path := "/rest/api/3/attachment/content/" + attachmentID
+	req, err := s.client.newRequest(ctx, http.MethodGet, path, url.Values{"redirect": {"false"}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "*/*")
+
+	resp, err := s.client.transport.DoNoRedirect(req)
+	if err != nil {
+		return nil, fmt.Errorf("atlassian: download attachment: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		// Even an error response (e.g. 206) can contain private file bytes.
+		return nil, &transport.APIError{StatusCode: resp.StatusCode, Status: resp.Status}
+	}
+	if resp.ContentLength > maxBytes {
+		return nil, ErrAttachmentTooLarge
+	}
+	data, err := transport.ReadBodyLimited(resp.Body, maxBytes+1)
+	if err != nil {
+		return nil, fmt.Errorf("atlassian: read attachment: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrAttachmentTooLarge
+	}
+	return data, nil
 }
 
 // AddAttachment uploads attachment to Jira issue.

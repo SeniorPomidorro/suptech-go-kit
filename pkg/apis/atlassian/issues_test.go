@@ -3,7 +3,9 @@ package atlassian
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +15,107 @@ import (
 
 	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
 )
+
+func TestDownloadAttachment(t *testing.T) {
+	t.Parallel()
+
+	file := strings.Repeat("\x00\xffab", 256*1024) // Exactly 1 MiB.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "redirect=false" ||
+			r.Header.Get("Authorization") != "Basic test-token" || r.Header.Get("Accept") != "*/*" {
+			t.Errorf("unexpected attachment request: %s %s", r.Method, r.URL)
+		}
+		switch r.URL.Path {
+		case "/rest/api/3/attachment/content/100":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = fmt.Fprint(w, file)
+		case "/rest/api/3/attachment/content/101", "/rest/api/3/attachment/content/105":
+			if r.URL.Path == "/rest/api/3/attachment/content/101" {
+				w.Header().Set("Content-Length", "1048577")
+			} else {
+				w.(http.Flusher).Flush() // No Content-Length.
+			}
+			_, _ = fmt.Fprint(w, file, "x")
+		case "/rest/api/3/attachment/content/106":
+			w.Header().Set("Content-Length", "26214401") // 25 MiB + 1 byte.
+		case "/rest/api/3/attachment/content/102":
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+		case "/rest/api/3/attachment/content/103":
+			http.Error(w, "private content", http.StatusPartialContent)
+		case "/rest/api/3/attachment/content/104":
+			http.Error(w, "private content", http.StatusForbidden)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(WithBaseURL(srv.URL), WithAuth(Auth{Mode: AuthBasicToken, Token: "test-token"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	issues := client.Issues()
+	if data, err := issues.DownloadAttachment(ctx, "101"); err != nil || len(data) != len(file)+1 {
+		t.Fatalf("default limit: got %d bytes, err %v", len(data), err)
+	}
+	if data, err := issues.DownloadAttachment(ctx, "106"); data != nil || !errors.Is(err, ErrAttachmentTooLarge) {
+		t.Fatalf("over default limit: got %d bytes, err %v", len(data), err)
+	}
+
+	got, err := issues.DownloadAttachment(ctx, "100", 1)
+	if err != nil || string(got) != file {
+		t.Fatalf("download at limit: got %d bytes, err %v", len(got), err)
+	}
+
+	for _, id := range []string{"101", "105"} {
+		got, err := issues.DownloadAttachment(ctx, id, 1)
+		if got != nil || !errors.Is(err, ErrAttachmentTooLarge) {
+			t.Errorf("oversized attachment %s: got %d bytes, err %v", id, len(got), err)
+		}
+	}
+	for id, status := range map[string]int{"102": 303, "103": 206, "104": 403} {
+		got, err := issues.DownloadAttachment(ctx, id)
+		var apiErr *transport.APIError
+		if got != nil || !errors.As(err, &apiErr) || apiErr.StatusCode != status || strings.Contains(err.Error(), "private content") {
+			t.Errorf("attachment %s: expected HTTP %d without content, got %x, err %v", id, status, got, err)
+		}
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := issues.DownloadAttachment(cancelled, "100"); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected cancellation, got %v", err)
+	}
+}
+
+func TestDownloadAttachmentValidation(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		t.Error("invalid download reached Jira")
+	}))
+	defer srv.Close()
+	client, err := NewClient(WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Issues().DownloadAttachment(context.Background(), "100", 1, 2); err == nil {
+		t.Error("accepted multiple size limits")
+	}
+	for _, tc := range []struct {
+		id    string
+		limit int64
+	}{
+		{"", 1}, {"../100", 1}, {"https://example.org", 1}, {"0", 1},
+		{"100", 0}, {"100", -1}, {"100", math.MaxInt64},
+	} {
+		if _, err := client.Issues().DownloadAttachment(context.Background(), tc.id, tc.limit); err == nil {
+			t.Errorf("accepted id %q, limit %d", tc.id, tc.limit)
+		}
+	}
+}
 
 func TestFindIssuesFetchAll(t *testing.T) {
 	t.Parallel()
