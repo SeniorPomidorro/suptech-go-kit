@@ -36,6 +36,7 @@ type Attachment struct {
 // User is a minimal Jira user DTO.
 type User struct {
 	AccountID   string `json:"accountId"`
+	AccountType string `json:"accountType,omitempty"`
 	DisplayName string `json:"displayName"`
 	Email       string `json:"emailAddress,omitempty"`
 	Active      bool   `json:"active"`
