@@ -21,7 +21,7 @@ func TestFindUsers(t *testing.T) {
 			t.Fatalf("unexpected maxResults: %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"accountId":"1","displayName":"John"}]`))
+		_, _ = w.Write([]byte(`[{"accountId":"1","accountType":"atlassian","displayName":"John"}]`))
 	}))
 	defer srv.Close()
 
@@ -36,6 +36,9 @@ func TestFindUsers(t *testing.T) {
 	}
 	if len(users) != 1 {
 		t.Fatalf("expected 1 user, got %d", len(users))
+	}
+	if users[0].AccountType != "atlassian" {
+		t.Fatalf("unexpected account type: %q", users[0].AccountType)
 	}
 	if users[0].DisplayName != "John" {
 		t.Fatalf("unexpected display name: %s", users[0].DisplayName)
