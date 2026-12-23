@@ -808,12 +808,12 @@ func TestGetConnectedTickets(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		wantPath := "/ex/jira/cloud-1/jsm/assets/workspace/ws-9/v1/objectconnectedtickets/2373/tickets"
+		wantPath := "/ex/jira/cloud-1/jsm/assets/workspace/ws-9/v1/objectconnectedtickets/42/tickets"
 		if r.URL.Path != wantPath {
 			t.Fatalf("unexpected path: got=%s want=%s", r.URL.Path, wantPath)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tickets":[{"id":"971900","key":"TD-225882"}],"allTicketsQuery":"id in (971900) and resolution is empty"}`))
+		_, _ = w.Write([]byte(`{"tickets":[{"id":"10001","key":"PROJ-1"}],"allTicketsQuery":"id in (10001) and resolution is empty"}`))
 	}))
 	defer srv.Close()
 
@@ -823,11 +823,11 @@ func TestGetConnectedTickets(t *testing.T) {
 		t.Fatalf("new client: %v", err)
 	}
 
-	tickets, err := client.Assets().GetConnectedTickets(context.Background(), "2373")
+	tickets, err := client.Assets().GetConnectedTickets(context.Background(), "42")
 	if err != nil {
 		t.Fatalf("GetConnectedTickets failed: %v", err)
 	}
-	if len(tickets) != 1 || tickets[0].Key != "TD-225882" || tickets[0].ID != "971900" {
+	if len(tickets) != 1 || tickets[0].Key != "PROJ-1" || tickets[0].ID != "10001" {
 		t.Fatalf("unexpected tickets: %+v", tickets)
 	}
 }
@@ -857,7 +857,7 @@ func TestAssetObjectMultiValueHelpers(t *testing.T) {
 			{
 				ObjectTypeAttributeID: "30",
 				ObjectAttributeValues: []AssetAttributeValue{
-					{User: &AssetAttributeUser{Key: "u-active", EmailAddress: "a@tabby.ai"}},
+					{User: &AssetAttributeUser{Key: "u-active", EmailAddress: "a@example.com"}},
 					{User: &AssetAttributeUser{Key: "u-deleted", IsDeleted: true}},
 					{User: nil},
 				},

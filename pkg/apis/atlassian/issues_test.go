@@ -924,7 +924,7 @@ func TestCreateCommentADF(t *testing.T) {
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/TD-1/comment" {
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/PROJ-1/comment" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -961,12 +961,12 @@ func TestCreateCommentADF(t *testing.T) {
 		json.RawMessage("{}{}"),
 		json.RawMessage("{bad"),
 	} {
-		if _, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", badBody, false); err == nil {
+		if _, err := client.Issues().CreateCommentADF(context.Background(), "PROJ-1", badBody, false); err == nil {
 			t.Fatalf("expected error for invalid body %q", string(badBody))
 		}
 	}
 
-	c1, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", MentionParagraphADF("acc-1", "Alice", " please check"), false, nil, WithCommentVisibility("role", "Administrators"))
+	c1, err := client.Issues().CreateCommentADF(context.Background(), "PROJ-1", MentionParagraphADF("acc-1", "Alice", " please check"), false, nil, WithCommentVisibility("role", "Administrators"))
 	if err != nil {
 		t.Fatalf("CreateCommentADF mention: %v", err)
 	}
@@ -974,7 +974,7 @@ func TestCreateCommentADF(t *testing.T) {
 		t.Fatalf("expected comment ID 100, got %q", c1.ID)
 	}
 
-	c2, err := client.Issues().CreateCommentADF(context.Background(), " TD-1 ", PlainTextToADF("slack_channel dry_run"), true)
+	c2, err := client.Issues().CreateCommentADF(context.Background(), " PROJ-1 ", PlainTextToADF("slack_channel dry_run"), true)
 	if err != nil {
 		t.Fatalf("CreateCommentADF plain internal: %v", err)
 	}
@@ -983,7 +983,7 @@ func TestCreateCommentADF(t *testing.T) {
 	}
 
 	// Leading Unicode space trimmed before JSON validation must also marshal cleanly.
-	if _, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", json.RawMessage("\u00a0{\"type\":\"doc\",\"version\":1,\"content\":[]}"), false); err != nil {
+	if _, err := client.Issues().CreateCommentADF(context.Background(), "PROJ-1", json.RawMessage("\u00a0{\"type\":\"doc\",\"version\":1,\"content\":[]}"), false); err != nil {
 		t.Fatalf("CreateCommentADF unicode whitespace: %v", err)
 	}
 
@@ -1032,7 +1032,7 @@ func TestCreateComment(t *testing.T) {
 		gotPayload map[string]any
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/TD-2/comment" {
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/PROJ-2/comment" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -1059,11 +1059,11 @@ func TestCreateComment(t *testing.T) {
 	if _, err := client.Issues().CreateComment(context.Background(), "", "", false); err == nil || !strings.Contains(err.Error(), "ticket key") {
 		t.Fatalf("expected ticket key error first, got: %v", err)
 	}
-	if _, err := client.Issues().CreateComment(context.Background(), "TD-2", "   ", false); err == nil || !strings.Contains(err.Error(), "comment text") {
+	if _, err := client.Issues().CreateComment(context.Background(), "PROJ-2", "   ", false); err == nil || !strings.Contains(err.Error(), "comment text") {
 		t.Fatalf("expected comment text error, got: %v", err)
 	}
 
-	c, err := client.Issues().CreateComment(context.Background(), " TD-2 ", "*bold* dry_run", true, WithCommentProperty("k", "v"))
+	c, err := client.Issues().CreateComment(context.Background(), " PROJ-2 ", "*bold* dry_run", true, WithCommentProperty("k", "v"))
 	if err != nil {
 		t.Fatalf("CreateComment: %v", err)
 	}
@@ -1328,7 +1328,7 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 		var gotMethod, gotPath, gotContentType string
 		var gotBody []byte
 		statusCode := http.StatusOK
-		respBody := `{"key":"suptech.meetings.maintenance","value":{"zoomMeetingId":"123","calendarEventId":"evt-1"}}`
+		respBody := `{"key":"example.settings","value":{"theme":"dark","enabled":true}}`
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotMethod = r.Method
@@ -1351,24 +1351,24 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 			t.Fatalf("new client: %v", err)
 		}
 
-		prop, err := client.Issues().GetIssueProperty(context.Background(), "INCIDENTS-123", "suptech.meetings.maintenance")
+		prop, err := client.Issues().GetIssueProperty(context.Background(), "PROJ-123", "example.settings")
 		if err != nil {
 			t.Fatalf("GetIssueProperty: %v", err)
 		}
-		if gotMethod != http.MethodGet || gotPath != "/rest/api/3/issue/INCIDENTS-123/properties/suptech.meetings.maintenance" {
+		if gotMethod != http.MethodGet || gotPath != "/rest/api/3/issue/PROJ-123/properties/example.settings" {
 			t.Fatalf("unexpected GET request: %s %s", gotMethod, gotPath)
 		}
-		if prop.Key != "suptech.meetings.maintenance" {
+		if prop.Key != "example.settings" {
 			t.Fatalf("unexpected property key: %q", prop.Key)
 		}
 		var state struct {
-			ZoomMeetingID   string `json:"zoomMeetingId"`
-			CalendarEventID string `json:"calendarEventId"`
+			Theme   string `json:"theme"`
+			Enabled bool   `json:"enabled"`
 		}
 		if err := json.Unmarshal(prop.Value, &state); err != nil {
 			t.Fatalf("unmarshal property value: %v", err)
 		}
-		if state.ZoomMeetingID != "123" || state.CalendarEventID != "evt-1" {
+		if state.Theme != "dark" || !state.Enabled {
 			t.Fatalf("unexpected property value: %+v", state)
 		}
 
@@ -1376,27 +1376,27 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 		for _, code := range []int{http.StatusCreated, http.StatusOK} {
 			statusCode = code
 			respBody = ""
-			err = client.Issues().SetIssueProperty(context.Background(), "INCIDENTS-123", "suptech.meetings.maintenance", map[string]string{"zoomMeetingId": "456"})
+			err = client.Issues().SetIssueProperty(context.Background(), "PROJ-123", "example.settings", map[string]string{"theme": "light"})
 			if err != nil {
 				t.Fatalf("SetIssueProperty (HTTP %d): %v", code, err)
 			}
-			if gotMethod != http.MethodPut || gotPath != "/rest/api/3/issue/INCIDENTS-123/properties/suptech.meetings.maintenance" {
+			if gotMethod != http.MethodPut || gotPath != "/rest/api/3/issue/PROJ-123/properties/example.settings" {
 				t.Fatalf("unexpected PUT request: %s %s", gotMethod, gotPath)
 			}
 			if gotContentType != "application/json" {
 				t.Fatalf("unexpected content-type: %q", gotContentType)
 			}
-			if string(gotBody) != `{"zoomMeetingId":"456"}` {
+			if string(gotBody) != `{"theme":"light"}` {
 				t.Fatalf("unexpected PUT body: %s", string(gotBody))
 			}
 		}
 
 		statusCode = http.StatusNoContent
 		respBody = ""
-		if err := client.Issues().DeleteIssueProperty(context.Background(), "INCIDENTS-123", "suptech.meetings.maintenance"); err != nil {
+		if err := client.Issues().DeleteIssueProperty(context.Background(), "PROJ-123", "example.settings"); err != nil {
 			t.Fatalf("DeleteIssueProperty: %v", err)
 		}
-		if gotMethod != http.MethodDelete || gotPath != "/rest/api/3/issue/INCIDENTS-123/properties/suptech.meetings.maintenance" {
+		if gotMethod != http.MethodDelete || gotPath != "/rest/api/3/issue/PROJ-123/properties/example.settings" {
 			t.Fatalf("unexpected DELETE request: %s %s", gotMethod, gotPath)
 		}
 	})
@@ -1415,13 +1415,13 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 			t.Fatalf("new client: %v", err)
 		}
 
-		_, err = client.Issues().GetIssueProperty(context.Background(), "INCIDENTS-123", "missing.prop")
+		_, err = client.Issues().GetIssueProperty(context.Background(), "PROJ-123", "missing.prop")
 		var apiErr *transport.APIError
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
 			t.Fatalf("expected 404 APIError on GET, got: %v", err)
 		}
 
-		err = client.Issues().DeleteIssueProperty(context.Background(), "INCIDENTS-123", "missing.prop")
+		err = client.Issues().DeleteIssueProperty(context.Background(), "PROJ-123", "missing.prop")
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
 			t.Fatalf("expected 404 APIError on DELETE, got: %v", err)
 		}
@@ -1524,22 +1524,22 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 			key         string
 			wantEscaped string
 		}{
-			{key: "a b", wantEscaped: "/rest/api/3/issue/INCIDENTS-123/properties/a%20b"},
-			{key: "a/b", wantEscaped: "/rest/api/3/issue/INCIDENTS-123/properties/a%2Fb"},
+			{key: "a b", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/a%20b"},
+			{key: "a/b", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/a%2Fb"},
 		} {
-			if _, err := client.Issues().GetIssueProperty(context.Background(), "INCIDENTS-123", tc.key); err != nil {
+			if _, err := client.Issues().GetIssueProperty(context.Background(), "PROJ-123", tc.key); err != nil {
 				t.Fatalf("GET %q: %v", tc.key, err)
 			}
 			if gotEscapedPath != tc.wantEscaped {
 				t.Fatalf("GET %q escaped path = %q, want %q", tc.key, gotEscapedPath, tc.wantEscaped)
 			}
-			if err := client.Issues().SetIssueProperty(context.Background(), "INCIDENTS-123", tc.key, map[string]bool{"ok": true}); err != nil {
+			if err := client.Issues().SetIssueProperty(context.Background(), "PROJ-123", tc.key, map[string]bool{"ok": true}); err != nil {
 				t.Fatalf("SET %q: %v", tc.key, err)
 			}
 			if gotEscapedPath != tc.wantEscaped {
 				t.Fatalf("SET %q escaped path = %q, want %q", tc.key, gotEscapedPath, tc.wantEscaped)
 			}
-			if err := client.Issues().DeleteIssueProperty(context.Background(), "INCIDENTS-123", tc.key); err != nil {
+			if err := client.Issues().DeleteIssueProperty(context.Background(), "PROJ-123", tc.key); err != nil {
 				t.Fatalf("DELETE %q: %v", tc.key, err)
 			}
 			if gotEscapedPath != tc.wantEscaped {

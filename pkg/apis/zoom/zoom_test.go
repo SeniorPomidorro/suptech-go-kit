@@ -464,13 +464,13 @@ func TestUsers_FindByEmail_Paginates(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		if r.URL.Query().Get("next_page_token") == "" {
-			_, _ = io.WriteString(w, `{"next_page_token":"p2","users":[{"id":"u1","email":"other@tabby.ai"}]}`)
+			_, _ = io.WriteString(w, `{"next_page_token":"p2","users":[{"id":"u1","email":"other@example.com"}]}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"users":[{"id":"u2","email":"Target@Tabby.ai"}]}`)
+		_, _ = io.WriteString(w, `{"users":[{"id":"u2","email":"Target@Example.com"}]}`)
 	}
 
-	u, err := c.Users().FindByEmail(context.Background(), "target@tabby.ai")
+	u, err := c.Users().FindByEmail(context.Background(), "target@example.com")
 	if err != nil {
 		t.Fatalf("FindByEmail: %v", err)
 	}
@@ -498,9 +498,9 @@ func TestUsers_FindByEmail_EdgeCases(t *testing.T) {
 		t.Parallel()
 		c, env := newTestEnv(t, true)
 		env.apiHandler = func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"users":[{"id":"u1","email":"other@tabby.ai"}]}`)
+			_, _ = io.WriteString(w, `{"users":[{"id":"u1","email":"other@example.com"}]}`)
 		}
-		_, err := c.Users().FindByEmail(context.Background(), "missing@tabby.ai")
+		_, err := c.Users().FindByEmail(context.Background(), "missing@example.com")
 		if !errors.Is(err, ErrUserNotFound) {
 			t.Fatalf("expected ErrUserNotFound, got %v", err)
 		}
@@ -510,9 +510,9 @@ func TestUsers_FindByEmail_EdgeCases(t *testing.T) {
 		t.Parallel()
 		c, env := newTestEnv(t, true)
 		env.apiHandler = func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"next_page_token":"stuck","users":[{"id":"u1","email":"other@tabby.ai"}]}`)
+			_, _ = io.WriteString(w, `{"next_page_token":"stuck","users":[{"id":"u1","email":"other@example.com"}]}`)
 		}
-		_, err := c.Users().FindByEmail(context.Background(), "missing@tabby.ai")
+		_, err := c.Users().FindByEmail(context.Background(), "missing@example.com")
 		if !errors.Is(err, ErrUserNotFound) {
 			t.Fatalf("expected ErrUserNotFound, got %v", err)
 		}
@@ -528,7 +528,7 @@ func TestMeetings_Create_RecurringNoFixedTime(t *testing.T) {
 
 	var gotBody string
 	env.apiHandler = func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/users/zoom-bot-1@tabby.ai/meetings" {
+		if r.Method != http.MethodPost || r.URL.Path != "/users/host@example.com/meetings" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 		b, err := io.ReadAll(r.Body)
@@ -539,8 +539,8 @@ func TestMeetings_Create_RecurringNoFixedTime(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":98765432101,"type":3,"join_url":"https://zoom.us/j/98765432101"}`)
 	}
 
-	m, err := c.Meetings().Create(context.Background(), "zoom-bot-1@tabby.ai", &CreateMeetingRequest{
-		Topic: "Maintenance INCIDENTS-123",
+	m, err := c.Meetings().Create(context.Background(), "host@example.com", &CreateMeetingRequest{
+		Topic: "Weekly sync",
 		Type:  MeetingTypeRecurringNoFixedTime,
 	})
 	if err != nil {
