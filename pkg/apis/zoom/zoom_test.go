@@ -521,3 +521,35 @@ func TestUsers_FindByEmail_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestMeetings_Create_RecurringNoFixedTime(t *testing.T) {
+	t.Parallel()
+	c, env := newTestEnv(t, true)
+
+	var gotBody string
+	env.apiHandler = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/users/zoom-bot-1@tabby.ai/meetings" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		gotBody = string(b)
+		_, _ = io.WriteString(w, `{"id":98765432101,"type":3,"join_url":"https://zoom.us/j/98765432101"}`)
+	}
+
+	m, err := c.Meetings().Create(context.Background(), "zoom-bot-1@tabby.ai", &CreateMeetingRequest{
+		Topic: "Maintenance INCIDENTS-123",
+		Type:  MeetingTypeRecurringNoFixedTime,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if !strings.Contains(gotBody, `"type":3`) || strings.Contains(gotBody, `"start_time"`) || strings.Contains(gotBody, `"duration"`) {
+		t.Fatalf("unexpected create payload for recurring no fixed time: %s", gotBody)
+	}
+	if m.ID != 98765432101 || m.Type != 3 || m.JoinURL != "https://zoom.us/j/98765432101" {
+		t.Fatalf("unexpected meeting response: %+v", m)
+	}
+}

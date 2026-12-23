@@ -242,8 +242,17 @@ func (c *Client) buildRawRequest(ctx context.Context, baseURL *url.URL, method, 
 		rel = "/" + rel
 	}
 
-	endpoint := baseURL.ResolveReference(&url.URL{Path: rel})
+	// Preserve caller path escaping (e.g. %20, %2F) via RawPath instead of double-encoding percent signs.
+	unescaped, err := url.PathUnescape(rel)
+	if err != nil {
+		unescaped = rel
+	}
+
+	endpoint := *baseURL
+	endpoint.Path = strings.TrimRight(baseURL.Path, "/") + unescaped
+	endpoint.RawPath = strings.TrimRight(baseURL.EscapedPath(), "/") + rel
 	endpoint.RawQuery = query.Encode()
+	endpoint.Fragment = ""
 
 	var reader io.Reader
 	if body != nil {
