@@ -21,7 +21,8 @@ const (
 	defaultMaxConversationPages = 100
 )
 
-// GetConversationList returns conversations and follows cursor pagination.
+// GetConversationList follows cursors until the last page. Without a context
+// deadline, scans are limited to 100 pages. Errors never return a partial list.
 func (s *ConversationsService) GetConversationList(ctx context.Context, excludeArchived bool, channelTypes []string) ([]Conversation, error) {
 	var all []Conversation
 	err := s.walkConversationPages(ctx, excludeArchived, channelTypes, func(channels []Conversation) bool {
@@ -34,7 +35,8 @@ func (s *ConversationsService) GetConversationList(ctx context.Context, excludeA
 	return all, nil
 }
 
-// FindConversationByName finds a channel by exact name via conversations.list, stopping as soon as it is found.
+// FindConversationByName stops at the first exact match, using the same
+// pagination limits as GetConversationList.
 func (s *ConversationsService) FindConversationByName(ctx context.Context, name string, excludeArchived bool, channelTypes []string) (*Conversation, error) {
 	target := strings.TrimSpace(name)
 	if target == "" {
@@ -69,6 +71,7 @@ func (s *ConversationsService) walkConversationPages(
 ) error {
 	var cursor string
 	seenCursors := make(map[string]struct{})
+	_, hasDeadline := ctx.Deadline()
 
 	for pages := 1; ; pages++ {
 		channels, nextCursor, err := s.listConversationsPage(ctx, cursor, excludeArchived, channelTypes)
@@ -85,7 +88,8 @@ func (s *ConversationsService) walkConversationPages(
 			return fmt.Errorf("slack: conversations.list returned repeated cursor %q", nextCursor)
 		}
 		seenCursors[nextCursor] = struct{}{}
-		if pages >= defaultMaxConversationPages {
+		// A caller-supplied deadline already bounds scans of large workspaces.
+		if !hasDeadline && pages >= defaultMaxConversationPages {
 			return fmt.Errorf("slack: conversations pagination exceeded max pages (%d)", defaultMaxConversationPages)
 		}
 		cursor = nextCursor
