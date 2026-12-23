@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SeniorPomidorro/suptech-go-kit/pkg/transport"
 )
@@ -565,6 +566,56 @@ func TestFindConversationByName(t *testing.T) {
 			t.Fatalf("validation error must not match ErrChannelNotFound: %v", err)
 		}
 	})
+}
+
+func TestConversationsWithDeadlineBeyondPageLimit(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cursor := r.URL.Query().Get("cursor")
+		page := 1
+		if cursor != "" {
+			if _, err := fmt.Sscanf(cursor, "page-%d", &page); err != nil || page > 101 {
+				http.Error(w, "unexpected cursor", http.StatusBadRequest)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch page {
+		case 1:
+			_, _ = io.WriteString(w, `{"ok":true,"channels":[{"id":"C1"}],"response_metadata":{"next_cursor":"page-2"}}`)
+		case 101:
+			if r.URL.Query().Get("exclude_archived") == "true" {
+				_, _ = io.WriteString(w, `{"ok":false,"error":"invalid_cursor"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"ok":true,"channels":[{"id":"C2","name":"target"}],"response_metadata":{"next_cursor":""}}`)
+		default:
+			// Slack can filter every channel from a page that still has a successor.
+			_, _ = fmt.Fprintf(w, `{"ok":true,"channels":[],"response_metadata":{"next_cursor":"page-%d"}}`, page+1)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(WithBaseURL(srv.URL), WithToken("xoxb-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	convs := client.Conversations()
+	all, err := convs.GetConversationList(ctx, false, nil)
+	if err != nil || len(all) != 2 || all[0].ID != "C1" || all[1].ID != "C2" {
+		t.Fatalf("incomplete listing: %v, err=%v", all, err)
+	}
+	found, err := convs.FindConversationByName(ctx, "target", false, nil)
+	if err != nil || found == nil || found.ID != "C2" {
+		t.Fatalf("late match: %v, err=%v", found, err)
+	}
+	all, err = convs.GetConversationList(ctx, true, nil)
+	if !IsErrorCode(err, "invalid_cursor") || all != nil {
+		t.Fatalf("late error returned partial listing: %v, err=%v", all, err)
+	}
 }
 
 func TestGetConversationListRepeatedCursorAndMaxPages(t *testing.T) {
