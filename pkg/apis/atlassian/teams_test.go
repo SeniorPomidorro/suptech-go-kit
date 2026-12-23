@@ -251,6 +251,21 @@ func TestDeleteTeam(t *testing.T) {
 	}
 }
 
+func TestDeleteTeamEscapesLiteralPercentSequences(t *testing.T) {
+	t.Parallel()
+
+	client := newTeamsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		const want = "/gateway/api/public/teams/v1/org/org%2531/teams/team%252F1"
+		if got := r.URL.EscapedPath(); got != want {
+			t.Errorf("escaped path = %q, want %q", got, want)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if err := client.Teams().DeleteTeam(context.Background(), "org%31", "team%2F1", "site-1"); err != nil {
+		t.Fatalf("DeleteTeam: %v", err)
+	}
+}
+
 func TestTeamsValidation(t *testing.T) {
 	t.Parallel()
 

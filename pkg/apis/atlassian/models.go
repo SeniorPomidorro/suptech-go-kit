@@ -222,3 +222,9 @@ type DoTransitionRequest struct {
 	Properties      []map[string]any `json:"properties,omitempty"`
 	HistoryMetadata map[string]any   `json:"historyMetadata,omitempty"`
 }
+
+// IssueProperty is the response of GET /rest/api/3/issue/{issueIdOrKey}/properties/{propertyKey}.
+type IssueProperty struct {
+	Key   string          `json:"key"`
+	Value json.RawMessage `json:"value"`
+}

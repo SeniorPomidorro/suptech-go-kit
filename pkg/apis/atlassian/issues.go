@@ -545,3 +545,94 @@ func (s *IssuesService) AddAttachment(ctx context.Context, ticketKey, filename s
 	}
 	return &attachments[0], nil
 }
+
+// MaxIssuePropertyBytes is Jira Cloud's maximum JSON value size for an issue property.
+const MaxIssuePropertyBytes = 32768
+
+func issuePropertyPath(ticketKey, propertyKey string) (string, error) {
+	ticketKey = strings.TrimSpace(ticketKey)
+	if ticketKey == "" {
+		return "", errors.New("atlassian: ticket key is required")
+	}
+	if ticketKey == "." || ticketKey == ".." {
+		return "", errors.New("atlassian: invalid ticket key")
+	}
+	propertyKey = strings.TrimSpace(propertyKey)
+	if propertyKey == "" {
+		return "", errors.New("atlassian: property key is required")
+	}
+	if propertyKey == "." || propertyKey == ".." {
+		return "", errors.New("atlassian: invalid property key")
+	}
+	if len(propertyKey) > 255 {
+		return "", errors.New("atlassian: property key exceeds 255 bytes")
+	}
+	return "/rest/api/3/issue/" + url.PathEscape(ticketKey) + "/properties/" + url.PathEscape(propertyKey), nil
+}
+
+// GetIssueProperty returns one issue entity property by key.
+// Missing properties return *transport.APIError with HTTP 404.
+func (s *IssuesService) GetIssueProperty(ctx context.Context, ticketKey, propertyKey string) (*IssueProperty, error) {
+	path, err := issuePropertyPath(ticketKey, propertyKey)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := s.client.newRequest(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var prop IssueProperty
+	if err := s.client.transport.DoJSON(req, &prop); err != nil {
+		return nil, err
+	}
+	return &prop, nil
+}
+
+// SetIssueProperty creates or replaces an issue entity property with a JSON value
+// up to MaxIssuePropertyBytes.
+func (s *IssuesService) SetIssueProperty(ctx context.Context, ticketKey, propertyKey string, value any) error {
+	path, err := issuePropertyPath(ticketKey, propertyKey)
+	if err != nil {
+		return err
+	}
+	if value == nil {
+		return errors.New("atlassian: property value is required")
+	}
+
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("atlassian: marshal property value: %w", err)
+	}
+	trimmed := bytes.TrimSpace(encoded)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("atlassian: property value must be a non-null JSON value")
+	}
+	if len(encoded) > MaxIssuePropertyBytes {
+		return fmt.Errorf("atlassian: property value exceeds %d bytes", MaxIssuePropertyBytes)
+	}
+
+	req, err := s.client.newRawRequest(ctx, http.MethodPut, path, nil, encoded, "application/json")
+	if err != nil {
+		return err
+	}
+
+	return s.client.transport.DoJSON(req, nil)
+}
+
+// DeleteIssueProperty deletes an issue entity property by key.
+// Missing properties return *transport.APIError with HTTP 404.
+func (s *IssuesService) DeleteIssueProperty(ctx context.Context, ticketKey, propertyKey string) error {
+	path, err := issuePropertyPath(ticketKey, propertyKey)
+	if err != nil {
+		return err
+	}
+
+	req, err := s.client.newRequest(ctx, http.MethodDelete, path, nil, nil)
+	if err != nil {
+		return err
+	}
+
+	return s.client.transport.DoJSON(req, nil)
+}

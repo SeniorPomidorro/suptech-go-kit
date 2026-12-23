@@ -242,7 +242,12 @@ func (c *Client) buildRawRequest(ctx context.Context, baseURL *url.URL, method, 
 		rel = "/" + rel
 	}
 
-	endpoint := baseURL.ResolveReference(&url.URL{Path: rel})
+	// Keep escaped separators inside their original path segments.
+	unescaped, err := url.PathUnescape(rel)
+	if err != nil {
+		return nil, fmt.Errorf("atlassian: unescape request path: %w", err)
+	}
+	endpoint := baseURL.ResolveReference(&url.URL{Path: unescaped, RawPath: rel})
 	endpoint.RawQuery = query.Encode()
 
 	var reader io.Reader

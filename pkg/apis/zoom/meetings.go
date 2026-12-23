@@ -14,8 +14,10 @@ import (
 type MeetingType int
 
 const (
-	MeetingTypeInstant   MeetingType = 1
-	MeetingTypeScheduled MeetingType = 2
+	MeetingTypeInstant              MeetingType = 1
+	MeetingTypeScheduled            MeetingType = 2
+	MeetingTypeRecurringNoFixedTime MeetingType = 3
+	MeetingTypeRecurringFixedTime   MeetingType = 8
 )
 
 // AutoRecording values: "local", "cloud", "none". Reference: settings.auto_recording in spec.

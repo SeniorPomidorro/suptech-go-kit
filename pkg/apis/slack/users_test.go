@@ -304,16 +304,16 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 			"ok": true,
 			"members": [
 				{
-					"id": "U0ASZ2RQB6D",
-					"name": "roman.politov",
+					"id": "U0000000001",
+					"name": "alex.smith",
 					"is_bot": false,
-					"updated": 1776191397,
+					"updated": 1700000000,
 					"is_app_user": false,
-					"team_id": "TLZA75T1Q",
+					"team_id": "T0000000001",
 					"deleted": false,
-					"color": "4ec0d6",
+					"color": "112233",
 					"is_email_confirmed": true,
-					"real_name": "Roman Politov",
+					"real_name": "Alex Smith",
 					"tz": "Europe/Amsterdam",
 					"tz_label": "Central European Summer Time",
 					"tz_offset": 7200,
@@ -324,11 +324,11 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 					"is_ultra_restricted": false,
 					"who_can_share_contact_card": "EVERYONE",
 					"profile": {
-						"real_name": "Roman Politov",
-						"display_name": "Roman Politov",
-						"avatar_hash": "8f24c2d389cf",
-						"real_name_normalized": "Roman Politov",
-						"display_name_normalized": "Roman Politov",
+						"real_name": "Alex Smith",
+						"display_name": "Alex Smith",
+						"avatar_hash": "000000000001",
+						"real_name_normalized": "Alex Smith",
+						"display_name_normalized": "Alex Smith",
 						"image_24": "https://avatars.slack-edge.com/user_24.jpg",
 						"image_32": "https://avatars.slack-edge.com/user_32.jpg",
 						"image_48": "https://avatars.slack-edge.com/user_48.jpg",
@@ -338,11 +338,11 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 						"image_1024": "https://avatars.slack-edge.com/user_1024.jpg",
 						"image_original": "https://avatars.slack-edge.com/user_original.jpg",
 						"is_custom_image": true,
-						"first_name": "Roman",
-						"last_name": "Politov",
-						"team": "TLZA75T1Q",
-						"email": "roman.politov@tabby.ai",
-						"title": "Backend Engineer | Billing",
+						"first_name": "Alex",
+						"last_name": "Smith",
+						"team": "T0000000001",
+						"email": "alex.smith@example.com",
+						"title": "Engineer",
 						"phone": "",
 						"skype": "",
 						"status_text": "",
@@ -353,16 +353,16 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 					}
 				},
 				{
-					"id": "U0ASZCH12DC",
-					"name": "polisbot",
+					"id": "U0000000002",
+					"name": "examplebot",
 					"is_bot": true,
-					"updated": 1776247625,
+					"updated": 1700000001,
 					"is_app_user": false,
-					"team_id": "TLZA75T1Q",
+					"team_id": "T0000000001",
 					"deleted": false,
-					"color": "8d4b84",
+					"color": "445566",
 					"is_email_confirmed": false,
-					"real_name": "PolisBot",
+					"real_name": "ExampleBot",
 					"tz": "America/Los_Angeles",
 					"tz_label": "Pacific Daylight Time",
 					"tz_offset": -25200,
@@ -373,10 +373,10 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 					"is_ultra_restricted": false,
 					"who_can_share_contact_card": "EVERYONE",
 					"profile": {
-						"real_name": "PolisBot",
+						"real_name": "ExampleBot",
 						"display_name": "",
-						"avatar_hash": "7e3649bbf40e",
-						"real_name_normalized": "PolisBot",
+						"avatar_hash": "000000000002",
+						"real_name_normalized": "ExampleBot",
 						"display_name_normalized": "",
 						"image_24": "https://avatars.slack-edge.com/bot_24.png",
 						"image_32": "https://avatars.slack-edge.com/bot_32.png",
@@ -387,9 +387,9 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 						"image_1024": "https://avatars.slack-edge.com/bot_1024.png",
 						"image_original": "https://avatars.slack-edge.com/bot_original.png",
 						"is_custom_image": true,
-						"first_name": "PolisBot",
+						"first_name": "ExampleBot",
 						"last_name": "",
-						"team": "TLZA75T1Q",
+						"team": "T0000000001",
 						"title": "",
 						"phone": "",
 						"skype": "",
@@ -398,8 +398,8 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 						"status_emoji": "",
 						"status_emoji_display_info": [],
 						"status_expiration": 0,
-						"bot_id": "B0ASV30UG2X",
-						"api_app_id": "A0ARMEPSK43",
+						"bot_id": "B0000000001",
+						"api_app_id": "A0000000001",
 						"always_active": true
 					}
 				}
@@ -429,10 +429,10 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 	}
 
 	human := resp.Members[0]
-	if human.RealName != "Roman Politov" {
+	if human.RealName != "Alex Smith" {
 		t.Fatalf("unexpected human real_name: %q", human.RealName)
 	}
-	if human.Profile.Email != "roman.politov@tabby.ai" {
+	if human.Profile.Email != "alex.smith@example.com" {
 		t.Fatalf("unexpected human email: %q", human.Profile.Email)
 	}
 	if human.Profile.ImageOriginal == "" {
@@ -446,10 +446,10 @@ func TestListUsersDecodesMergedUserFields(t *testing.T) {
 	if !bot.IsBot {
 		t.Fatalf("expected second user to be bot")
 	}
-	if bot.Profile.BotID != "B0ASV30UG2X" {
+	if bot.Profile.BotID != "B0000000001" {
 		t.Fatalf("unexpected bot_id: %q", bot.Profile.BotID)
 	}
-	if bot.Profile.APIAppID != "A0ARMEPSK43" {
+	if bot.Profile.APIAppID != "A0000000001" {
 		t.Fatalf("unexpected api_app_id: %q", bot.Profile.APIAppID)
 	}
 	if !bot.Profile.AlwaysActive {

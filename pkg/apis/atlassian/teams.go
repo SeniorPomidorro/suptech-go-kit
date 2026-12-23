@@ -184,15 +184,14 @@ func teamsPath(orgID, suffix string) (string, error) {
 	if !pathSegment(orgID) {
 		return "", fmt.Errorf("atlassian: organisation ID %q is not a single path segment", orgID)
 	}
-	// unescaped: the request URL escapes its path itself
-	return "/gateway/api/public/teams/v1/org/" + orgID + "/teams" + suffix, nil
+	return "/gateway/api/public/teams/v1/org/" + url.PathEscape(orgID) + "/teams" + suffix, nil
 }
 
 func teamPath(orgID, teamID, suffix string) (string, error) {
 	if !pathSegment(teamID) {
 		return "", fmt.Errorf("atlassian: team ID %q is not a single path segment", teamID)
 	}
-	return teamsPath(orgID, "/"+teamID+suffix)
+	return teamsPath(orgID, "/"+url.PathEscape(teamID)+suffix)
 }
 
 // pathSegment rejects ids that would leave their segment: a slash, or a dot segment the URL resolution collapses.

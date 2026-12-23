@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -923,7 +924,7 @@ func TestCreateCommentADF(t *testing.T) {
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/TD-1/comment" {
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/PROJ-1/comment" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -960,12 +961,12 @@ func TestCreateCommentADF(t *testing.T) {
 		json.RawMessage("{}{}"),
 		json.RawMessage("{bad"),
 	} {
-		if _, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", badBody, false); err == nil {
+		if _, err := client.Issues().CreateCommentADF(context.Background(), "PROJ-1", badBody, false); err == nil {
 			t.Fatalf("expected error for invalid body %q", string(badBody))
 		}
 	}
 
-	c1, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", MentionParagraphADF("acc-1", "Alice", " please check"), false, nil, WithCommentVisibility("role", "Administrators"))
+	c1, err := client.Issues().CreateCommentADF(context.Background(), "PROJ-1", MentionParagraphADF("acc-1", "Alice", " please check"), false, nil, WithCommentVisibility("role", "Administrators"))
 	if err != nil {
 		t.Fatalf("CreateCommentADF mention: %v", err)
 	}
@@ -973,7 +974,7 @@ func TestCreateCommentADF(t *testing.T) {
 		t.Fatalf("expected comment ID 100, got %q", c1.ID)
 	}
 
-	c2, err := client.Issues().CreateCommentADF(context.Background(), " TD-1 ", PlainTextToADF("slack_channel dry_run"), true)
+	c2, err := client.Issues().CreateCommentADF(context.Background(), " PROJ-1 ", PlainTextToADF("slack_channel dry_run"), true)
 	if err != nil {
 		t.Fatalf("CreateCommentADF plain internal: %v", err)
 	}
@@ -982,7 +983,7 @@ func TestCreateCommentADF(t *testing.T) {
 	}
 
 	// Leading Unicode space trimmed before JSON validation must also marshal cleanly.
-	if _, err := client.Issues().CreateCommentADF(context.Background(), "TD-1", json.RawMessage("\u00a0{\"type\":\"doc\",\"version\":1,\"content\":[]}"), false); err != nil {
+	if _, err := client.Issues().CreateCommentADF(context.Background(), "PROJ-1", json.RawMessage("\u00a0{\"type\":\"doc\",\"version\":1,\"content\":[]}"), false); err != nil {
 		t.Fatalf("CreateCommentADF unicode whitespace: %v", err)
 	}
 
@@ -1031,7 +1032,7 @@ func TestCreateComment(t *testing.T) {
 		gotPayload map[string]any
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/TD-2/comment" {
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/issue/PROJ-2/comment" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -1058,11 +1059,11 @@ func TestCreateComment(t *testing.T) {
 	if _, err := client.Issues().CreateComment(context.Background(), "", "", false); err == nil || !strings.Contains(err.Error(), "ticket key") {
 		t.Fatalf("expected ticket key error first, got: %v", err)
 	}
-	if _, err := client.Issues().CreateComment(context.Background(), "TD-2", "   ", false); err == nil || !strings.Contains(err.Error(), "comment text") {
+	if _, err := client.Issues().CreateComment(context.Background(), "PROJ-2", "   ", false); err == nil || !strings.Contains(err.Error(), "comment text") {
 		t.Fatalf("expected comment text error, got: %v", err)
 	}
 
-	c, err := client.Issues().CreateComment(context.Background(), " TD-2 ", "*bold* dry_run", true, WithCommentProperty("k", "v"))
+	c, err := client.Issues().CreateComment(context.Background(), " PROJ-2 ", "*bold* dry_run", true, WithCommentProperty("k", "v"))
 	if err != nil {
 		t.Fatalf("CreateComment: %v", err)
 	}
@@ -1314,6 +1315,240 @@ func TestFindIssuesMaxPagesAndTokenCycle(t *testing.T) {
 		})
 		if err != nil || len(res.Issues) != 2 || !res.IsLast || requests.Load() != 2 {
 			t.Fatalf("expected default max pages to succeed, got res=%+v requests=%d err=%v", res, requests.Load(), err)
+		}
+	})
+}
+
+func TestIssuesService_IssueProperties(t *testing.T) {
+	t.Parallel()
+
+	t.Run("get_set_delete_roundtrip", func(t *testing.T) {
+		t.Parallel()
+
+		var gotMethod, gotPath, gotContentType string
+		var gotBody []byte
+		statusCode := http.StatusOK
+		respBody := `{"key":"example.settings","value":{"theme":"dark","enabled":true}}`
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotMethod = r.Method
+			gotPath = r.URL.Path
+			gotContentType = r.Header.Get("Content-Type")
+			var err error
+			gotBody, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read body: %v", err)
+			}
+			w.WriteHeader(statusCode)
+			if respBody != "" {
+				_, _ = w.Write([]byte(respBody))
+			}
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New(transport.WithRetry(transport.RetryConfig{MaxAttempts: 1}))))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		prop, err := client.Issues().GetIssueProperty(context.Background(), "PROJ-123", "example.settings")
+		if err != nil {
+			t.Fatalf("GetIssueProperty: %v", err)
+		}
+		if gotMethod != http.MethodGet || gotPath != "/rest/api/3/issue/PROJ-123/properties/example.settings" {
+			t.Fatalf("unexpected GET request: %s %s", gotMethod, gotPath)
+		}
+		if prop.Key != "example.settings" {
+			t.Fatalf("unexpected property key: %q", prop.Key)
+		}
+		var state struct {
+			Theme   string `json:"theme"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.Unmarshal(prop.Value, &state); err != nil {
+			t.Fatalf("unmarshal property value: %v", err)
+		}
+		if state.Theme != "dark" || !state.Enabled {
+			t.Fatalf("unexpected property value: %+v", state)
+		}
+
+		// PUT returns 201 Created on first set and 200 OK on update.
+		for _, code := range []int{http.StatusCreated, http.StatusOK} {
+			statusCode = code
+			respBody = ""
+			err = client.Issues().SetIssueProperty(context.Background(), "PROJ-123", "example.settings", map[string]string{"theme": "light"})
+			if err != nil {
+				t.Fatalf("SetIssueProperty (HTTP %d): %v", code, err)
+			}
+			if gotMethod != http.MethodPut || gotPath != "/rest/api/3/issue/PROJ-123/properties/example.settings" {
+				t.Fatalf("unexpected PUT request: %s %s", gotMethod, gotPath)
+			}
+			if gotContentType != "application/json" {
+				t.Fatalf("unexpected content-type: %q", gotContentType)
+			}
+			if string(gotBody) != `{"theme":"light"}` {
+				t.Fatalf("unexpected PUT body: %s", string(gotBody))
+			}
+		}
+
+		statusCode = http.StatusNoContent
+		respBody = ""
+		if err := client.Issues().DeleteIssueProperty(context.Background(), "PROJ-123", "example.settings"); err != nil {
+			t.Fatalf("DeleteIssueProperty: %v", err)
+		}
+		if gotMethod != http.MethodDelete || gotPath != "/rest/api/3/issue/PROJ-123/properties/example.settings" {
+			t.Fatalf("unexpected DELETE request: %s %s", gotMethod, gotPath)
+		}
+	})
+
+	t.Run("not_found_returns_api_error_404", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errorMessages":["Property does not exist"]}`))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New(transport.WithRetry(transport.RetryConfig{MaxAttempts: 1}))))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		_, err = client.Issues().GetIssueProperty(context.Background(), "PROJ-123", "missing.prop")
+		var apiErr *transport.APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 APIError on GET, got: %v", err)
+		}
+
+		err = client.Issues().DeleteIssueProperty(context.Background(), "PROJ-123", "missing.prop")
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 APIError on DELETE, got: %v", err)
+		}
+	})
+
+	t.Run("validation_rejects_invalid_inputs_without_http_call", func(t *testing.T) {
+		t.Parallel()
+
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		var nilPtr *struct{ A string }
+		oversized := map[string]string{"blob": strings.Repeat("a", MaxIssuePropertyBytes)}
+
+		if _, err := client.Issues().GetIssueProperty(context.Background(), " ", "k"); err == nil {
+			t.Fatal("expected error for blank ticketKey on GET")
+		}
+		if _, err := client.Issues().GetIssueProperty(context.Background(), "INC-1", " "); err == nil {
+			t.Fatal("expected error for blank propertyKey on GET")
+		}
+		if err := client.Issues().SetIssueProperty(context.Background(), " ", "k", map[string]string{"a": "b"}); err == nil {
+			t.Fatal("expected error for blank ticketKey on SET")
+		}
+		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", " ", map[string]string{"a": "b"}); err == nil {
+			t.Fatal("expected error for blank propertyKey on SET")
+		}
+		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", "k", nil); err == nil {
+			t.Fatal("expected error for nil value on SET")
+		}
+		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", "k", nilPtr); err == nil {
+			t.Fatal("expected error for typed nil pointer on SET")
+		}
+		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", "k", oversized); err == nil {
+			t.Fatal("expected error for oversized value on SET")
+		}
+		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", strings.Repeat("é", 128), true); err == nil {
+			t.Fatal("expected error for a 256-byte property key")
+		}
+		if err := client.Issues().DeleteIssueProperty(context.Background(), " ", "k"); err == nil {
+			t.Fatal("expected error for blank ticketKey on DELETE")
+		}
+		if err := client.Issues().DeleteIssueProperty(context.Background(), "INC-1", " "); err == nil {
+			t.Fatal("expected error for blank propertyKey on DELETE")
+		}
+		for _, dot := range []string{".", ".."} {
+			if _, err := client.Issues().GetIssueProperty(context.Background(), dot, "k"); err == nil {
+				t.Fatalf("expected error for ticketKey=%q on GET", dot)
+			}
+			if _, err := client.Issues().GetIssueProperty(context.Background(), "INC-1", dot); err == nil {
+				t.Fatalf("expected error for propertyKey=%q on GET", dot)
+			}
+			if err := client.Issues().SetIssueProperty(context.Background(), dot, "k", map[string]string{"a": "b"}); err == nil {
+				t.Fatalf("expected error for ticketKey=%q on SET", dot)
+			}
+			if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", dot, map[string]string{"a": "b"}); err == nil {
+				t.Fatalf("expected error for propertyKey=%q on SET", dot)
+			}
+			if err := client.Issues().DeleteIssueProperty(context.Background(), dot, "k"); err == nil {
+				t.Fatalf("expected error for ticketKey=%q on DELETE", dot)
+			}
+			if err := client.Issues().DeleteIssueProperty(context.Background(), "INC-1", dot); err == nil {
+				t.Fatalf("expected error for propertyKey=%q on DELETE", dot)
+			}
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("expected 0 HTTP calls on validation failures, got %d", calls.Load())
+		}
+	})
+
+	t.Run("escapes_special_characters_without_double_encoding", func(t *testing.T) {
+		t.Parallel()
+
+		var gotEscapedPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscapedPath = r.URL.EscapedPath()
+			switch r.Method {
+			case http.MethodGet:
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"key":"k","value":{"ok":true}}`))
+			case http.MethodPut:
+				w.WriteHeader(http.StatusOK)
+			case http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New(transport.WithRetry(transport.RetryConfig{MaxAttempts: 1}))))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+
+		for _, tc := range []struct {
+			key         string
+			wantEscaped string
+		}{
+			{key: "a b", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/a%20b"},
+			{key: "a/b", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/a%2Fb"},
+			{key: strings.Repeat("é", 127) + "x", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/" + strings.Repeat("%C3%A9", 127) + "x"},
+		} {
+			if _, err := client.Issues().GetIssueProperty(context.Background(), "PROJ-123", tc.key); err != nil {
+				t.Fatalf("GET %q: %v", tc.key, err)
+			}
+			if gotEscapedPath != tc.wantEscaped {
+				t.Fatalf("GET %q escaped path = %q, want %q", tc.key, gotEscapedPath, tc.wantEscaped)
+			}
+			if err := client.Issues().SetIssueProperty(context.Background(), "PROJ-123", tc.key, map[string]bool{"ok": true}); err != nil {
+				t.Fatalf("SET %q: %v", tc.key, err)
+			}
+			if gotEscapedPath != tc.wantEscaped {
+				t.Fatalf("SET %q escaped path = %q, want %q", tc.key, gotEscapedPath, tc.wantEscaped)
+			}
+			if err := client.Issues().DeleteIssueProperty(context.Background(), "PROJ-123", tc.key); err != nil {
+				t.Fatalf("DELETE %q: %v", tc.key, err)
+			}
+			if gotEscapedPath != tc.wantEscaped {
+				t.Fatalf("DELETE %q escaped path = %q, want %q", tc.key, gotEscapedPath, tc.wantEscaped)
+			}
 		}
 	})
 }
