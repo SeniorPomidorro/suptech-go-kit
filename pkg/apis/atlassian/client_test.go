@@ -90,7 +90,7 @@ func TestClientBuildsRequestURL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client, err := NewClient(WithBaseURL(srv.URL), WithTransport(transport.New()))
+	client, err := NewClient(WithBaseURL(srv.URL+"/jira/"), WithTransport(transport.New()))
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

@@ -1466,6 +1466,9 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", "k", oversized); err == nil {
 			t.Fatal("expected error for oversized value on SET")
 		}
+		if err := client.Issues().SetIssueProperty(context.Background(), "INC-1", strings.Repeat("é", 128), true); err == nil {
+			t.Fatal("expected error for a 256-byte property key")
+		}
 		if err := client.Issues().DeleteIssueProperty(context.Background(), " ", "k"); err == nil {
 			t.Fatal("expected error for blank ticketKey on DELETE")
 		}
@@ -1526,6 +1529,7 @@ func TestIssuesService_IssueProperties(t *testing.T) {
 		}{
 			{key: "a b", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/a%20b"},
 			{key: "a/b", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/a%2Fb"},
+			{key: strings.Repeat("é", 127) + "x", wantEscaped: "/rest/api/3/issue/PROJ-123/properties/" + strings.Repeat("%C3%A9", 127) + "x"},
 		} {
 			if _, err := client.Issues().GetIssueProperty(context.Background(), "PROJ-123", tc.key); err != nil {
 				t.Fatalf("GET %q: %v", tc.key, err)

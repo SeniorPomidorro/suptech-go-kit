@@ -549,33 +549,35 @@ func (s *IssuesService) AddAttachment(ctx context.Context, ticketKey, filename s
 // MaxIssuePropertyBytes is Jira Cloud's maximum JSON value size for an issue property.
 const MaxIssuePropertyBytes = 32768
 
-func validateIssuePropertyKeys(ticketKey, propertyKey string) (string, string, error) {
+func issuePropertyPath(ticketKey, propertyKey string) (string, error) {
 	ticketKey = strings.TrimSpace(ticketKey)
 	if ticketKey == "" {
-		return "", "", errors.New("atlassian: ticket key is required")
+		return "", errors.New("atlassian: ticket key is required")
 	}
 	if ticketKey == "." || ticketKey == ".." {
-		return "", "", errors.New("atlassian: invalid ticket key")
+		return "", errors.New("atlassian: invalid ticket key")
 	}
 	propertyKey = strings.TrimSpace(propertyKey)
 	if propertyKey == "" {
-		return "", "", errors.New("atlassian: property key is required")
+		return "", errors.New("atlassian: property key is required")
 	}
 	if propertyKey == "." || propertyKey == ".." {
-		return "", "", errors.New("atlassian: invalid property key")
+		return "", errors.New("atlassian: invalid property key")
 	}
-	return ticketKey, propertyKey, nil
+	if len(propertyKey) > 255 {
+		return "", errors.New("atlassian: property key exceeds 255 bytes")
+	}
+	return "/rest/api/3/issue/" + url.PathEscape(ticketKey) + "/properties/" + url.PathEscape(propertyKey), nil
 }
 
 // GetIssueProperty returns one issue entity property by key.
 // Missing properties return *transport.APIError with HTTP 404.
 func (s *IssuesService) GetIssueProperty(ctx context.Context, ticketKey, propertyKey string) (*IssueProperty, error) {
-	ticketKey, propertyKey, err := validateIssuePropertyKeys(ticketKey, propertyKey)
+	path, err := issuePropertyPath(ticketKey, propertyKey)
 	if err != nil {
 		return nil, err
 	}
 
-	path := fmt.Sprintf("/rest/api/3/issue/%s/properties/%s", url.PathEscape(ticketKey), url.PathEscape(propertyKey))
 	req, err := s.client.newRequest(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
 		return nil, err
@@ -591,7 +593,7 @@ func (s *IssuesService) GetIssueProperty(ctx context.Context, ticketKey, propert
 // SetIssueProperty creates or replaces an issue entity property with a JSON value
 // up to MaxIssuePropertyBytes.
 func (s *IssuesService) SetIssueProperty(ctx context.Context, ticketKey, propertyKey string, value any) error {
-	ticketKey, propertyKey, err := validateIssuePropertyKeys(ticketKey, propertyKey)
+	path, err := issuePropertyPath(ticketKey, propertyKey)
 	if err != nil {
 		return err
 	}
@@ -611,7 +613,6 @@ func (s *IssuesService) SetIssueProperty(ctx context.Context, ticketKey, propert
 		return fmt.Errorf("atlassian: property value exceeds %d bytes", MaxIssuePropertyBytes)
 	}
 
-	path := fmt.Sprintf("/rest/api/3/issue/%s/properties/%s", url.PathEscape(ticketKey), url.PathEscape(propertyKey))
 	req, err := s.client.newRawRequest(ctx, http.MethodPut, path, nil, encoded, "application/json")
 	if err != nil {
 		return err
@@ -623,12 +624,11 @@ func (s *IssuesService) SetIssueProperty(ctx context.Context, ticketKey, propert
 // DeleteIssueProperty deletes an issue entity property by key.
 // Missing properties return *transport.APIError with HTTP 404.
 func (s *IssuesService) DeleteIssueProperty(ctx context.Context, ticketKey, propertyKey string) error {
-	ticketKey, propertyKey, err := validateIssuePropertyKeys(ticketKey, propertyKey)
+	path, err := issuePropertyPath(ticketKey, propertyKey)
 	if err != nil {
 		return err
 	}
 
-	path := fmt.Sprintf("/rest/api/3/issue/%s/properties/%s", url.PathEscape(ticketKey), url.PathEscape(propertyKey))
 	req, err := s.client.newRequest(ctx, http.MethodDelete, path, nil, nil)
 	if err != nil {
 		return err

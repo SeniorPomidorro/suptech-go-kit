@@ -242,17 +242,13 @@ func (c *Client) buildRawRequest(ctx context.Context, baseURL *url.URL, method, 
 		rel = "/" + rel
 	}
 
-	// Preserve caller path escaping (e.g. %20, %2F) via RawPath instead of double-encoding percent signs.
+	// Keep escaped separators inside their original path segments.
 	unescaped, err := url.PathUnescape(rel)
 	if err != nil {
-		unescaped = rel
+		return nil, fmt.Errorf("atlassian: unescape request path: %w", err)
 	}
-
-	endpoint := *baseURL
-	endpoint.Path = strings.TrimRight(baseURL.Path, "/") + unescaped
-	endpoint.RawPath = strings.TrimRight(baseURL.EscapedPath(), "/") + rel
+	endpoint := baseURL.ResolveReference(&url.URL{Path: unescaped, RawPath: rel})
 	endpoint.RawQuery = query.Encode()
-	endpoint.Fragment = ""
 
 	var reader io.Reader
 	if body != nil {
